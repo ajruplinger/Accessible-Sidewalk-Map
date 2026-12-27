@@ -23,4 +23,4 @@ jobs:
       - name: Type check
         run: mypy app
       - name: Test
-        run: pytest
+        run: pytest --cov=app --cov-fail-under=80
