@@ -1,0 +1,137 @@
+# Deploy main to EC2 after CI passes on it.
+# Until the four secrets below exist, the "check" job says so and everything else is skipped.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# Start with no permissions; each job asks for only what it needs.
+permissions: {}
+
+# Never run two deploys at once, and never stop one halfway through.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  # The commit CI tested. In a workflow_run, github.sha is just the newest commit on main.
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  check:
+    # CI also runs for pull requests, and a fork's branch can be called "main" too. Requiring a
+    # push event means only commits that are really on this repo's main can be deployed.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check secrets and commit
+        id: check
+        # GitHub doesn't allow secrets in a job's "if", so this step turns "are they all set?"
+        # into an output that the next job can test. The values are never printed.
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          DOMAIN: ${{ secrets.DOMAIN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          missing=""
+          for name in EC2_HOST EC2_USER EC2_SSH_KEY DOMAIN; do
+            # ${!name} reads the variable whose name is stored in $name.
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice title=Deploy skipped::Missing repository secrets:$missing"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # If two merges land close together, the older CI run can finish last. Skip it so it
+          # doesn't replace the newer version.
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$newest" != "$DEPLOY_SHA" ]; then
+            echo "::notice title=Deploy skipped::main has moved on to $newest"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: check
+    if: needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push the image to GHCR
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }} # created by GitHub for this run; nothing to set up
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/accessible-sidewalk-map:latest
+            ghcr.io/${{ github.repository_owner }}/accessible-sidewalk-map:${{ env.DEPLOY_SHA }}
+          # Reuse unchanged layers from earlier runs.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Update the server
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          (umask 077 && printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key)
+          # "bash -s" runs the lines below on the server. Quoting 'EOF' stops this machine from
+          # expanding the variables first; only DEPLOY_SHA is passed across.
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" \
+            "DEPLOY_SHA=$DEPLOY_SHA bash -s" <<'EOF'
+          set -euo pipefail
+          cd ~/app
+          # Use the compose file and Caddyfile from the same commit as the image.
+          git fetch --quiet origin main
+          git checkout --quiet --detach "$DEPLOY_SHA"
+
+          export IMAGE_TAG="$DEPLOY_SHA"
+          compose="docker compose --env-file .env -f infra/docker-compose.prod.yml"
+          $compose pull --quiet
+          # --wait fails this step unless the new containers report healthy.
+          $compose up -d --wait --wait-timeout 240
+          # Compose doesn't notice edits inside a mounted file, so restart to load the Caddyfile.
+          $compose restart caddy
+          # Remove images no container uses, so old versions don't fill the disk.
+          docker image prune --all --force > /dev/null
+          EOF
+
+      - name: Check the live site
+        env:
+          DOMAIN: ${{ secrets.DOMAIN }}
+        # Retries cover the first deploy, when Caddy is still getting its certificate.
+        run: |
+          curl --fail --silent --show-error --max-time 10 \
+            --retry 24 --retry-delay 5 --retry-all-errors "https://$DOMAIN/health"
