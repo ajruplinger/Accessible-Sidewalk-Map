@@ -20,6 +20,8 @@ jobs:
         run: ruff check .
       - name: Format check
         run: ruff format --check .
+      - name: Routing coverage (at least 90%)
+        run: pytest tests/unit/routing --cov=app.routing --cov-fail-under=90
       - name: Type check
         run: mypy app
       - name: Test
