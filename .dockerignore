@@ -1,0 +1,33 @@
+# Files Docker must not send to the image build (the build context is the repo root).
+# This keeps secrets out of the image and stops local folders from overriding clean installs.
+
+# Secrets
+**/.env
+**/.env.*
+**/*.pem
+
+# Version control and docs
+.git
+.github
+docs
+**/*.md
+
+# Python leftovers and tests
+**/.venv
+**/__pycache__
+**/*.egg-info
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+backend/tests
+
+# Node leftovers (the image runs its own npm ci and build)
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+
+# Downloaded map data and server-only config
+data
+backend/data
+infra
