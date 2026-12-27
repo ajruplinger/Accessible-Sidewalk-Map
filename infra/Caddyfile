@@ -1,0 +1,6 @@
+# Naming a domain is all Caddy needs to get and renew an HTTPS certificate and to redirect
+# http:// to https://. {$DOMAIN} is read from the container's environment.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:8000
+}
