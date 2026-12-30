@@ -10,7 +10,9 @@ from psycopg_pool import ConnectionPool
 from app.routing.geo import LatLon
 
 # pg_trgm scores similarity from 0 (nothing shared) to 1 (same text).
-MIN_SIMILARITY = 0.35
+# At 0.35, short names that only share a word got through: "bascum hall" offered Babcock Hall (0.39)
+# and Birge Hall (0.35) next to Bascom Hall (0.60). 0.40 drops those and keeps most real typos.
+MIN_SIMILARITY = 0.40
 
 _SELECT_BY_ID = """
     SELECT id, name, ST_Y(geom) AS lat, ST_X(geom) AS lon
@@ -40,7 +42,7 @@ _SELECT_SUBSTRING = r"""
 
 # A place scores as well as its best name or alias. GREATEST ignores NULL, which is what max()
 # returns for a place without aliases. similarity() returns a 4-byte real, so the threshold is
-# cast to match; otherwise a score of exactly 0.35 would round to just under it and be dropped.
+# cast to match. Both sides then round the same way, and a score equal to the threshold counts.
 _SELECT_FUZZY = """
     SELECT id, name, lat, lon
     FROM (
