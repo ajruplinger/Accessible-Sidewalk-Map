@@ -117,6 +117,18 @@ def test_crossing_with_one_unknown_curb(passable: str, unknown: str | None) -> N
     assert_caution(assess_edge(edge, WHEELCHAIR, unknown, passable), 1.0, "curb ramp unknown")
 
 
+def test_unjudged_crossing_with_an_island_is_never_fully_known() -> None:
+    """Two ends can't account for an island's curbs, on either of the two places for the tag."""
+    edge = make_edge(footway="crossing")
+    tagged = replace(edge, crossing_island=True)
+    assert_caution(assess_edge(tagged, WHEELCHAIR, "lowered", "flush"), 1.0, "curb ramp unknown")
+    a = Node(1, LatLon(43.0, -89.0), kerb="lowered")
+    b = Node(2, LatLon(43.0, -89.1), kerb="lowered", crossing_island=True)
+    assert_caution(assess(edge, a, b, WHEELCHAIR), 1.0, "curb ramp unknown")
+    assert_caution(assess(edge, b, a, WHEELCHAIR), 1.0, "curb ramp unknown")
+    assert_caution(assess_edge(tagged, WHEELCHAIR), 1.5, "curb ramp unknown")  # no curb known
+
+
 @pytest.mark.parametrize("surface", sorted(UNPAVED_SURFACES))
 def test_unpaved_surface(surface: str) -> None:
     """Loose surfaces are mildly discouraged for walkers and heavily for wheelchairs."""
