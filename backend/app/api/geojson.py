@@ -4,6 +4,7 @@ GeoJSON writes positions as (lon, lat) and our LatLon is (lat, lon). The swap ha
 """
 
 from collections.abc import Iterable
+from dataclasses import replace
 
 from app.api.schemas import (
     FeatureCollection,
@@ -53,7 +54,9 @@ def network_collection(edges: Iterable[Edge], graph: Graph, profile: Profile) ->
 
 def _network_feature(edge: Edge, graph: Graph, profile: Profile) -> NetworkFeature:
     """Format one edge, listing what blocks it before what merely makes it harder."""
-    verdict = assess(edge, graph.node(edge.source), graph.node(edge.target), profile)
+    verdict = assess(
+        _as_routed(edge, graph), graph.node(edge.source), graph.node(edge.target), profile
+    )
     return NetworkFeature(
         type="Feature",
         geometry=_line(edge.coords),
@@ -66,6 +69,20 @@ def _network_feature(edge: Edge, graph: Graph, profile: Profile) -> NetworkFeatu
             notes=[*verdict.block_reasons, *verdict.warnings],
         ),
     )
+
+
+def _as_routed(edge: Edge, graph: Graph) -> Edge:
+    """Return the graph's copy of a crossing edge, which knows about the whole crossing's curbs.
+
+    Edges read from the database only know their own two ends. If the graph has no identical edge,
+    because the data was re-imported since startup and ids now mean something else, the database
+    edge is judged by its own two ends instead. Restart the app after an import to avoid that.
+    """
+    if edge.is_crossing:
+        for arc in graph.arcs_from(edge.source):
+            if arc.edge.id == edge.id and replace(arc.edge, crossing_curbs=None) == edge:
+                return arc.edge
+    return edge
 
 
 def _line(coords: Iterable[LatLon]) -> LineStringGeometry:
