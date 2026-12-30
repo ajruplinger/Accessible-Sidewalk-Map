@@ -9,11 +9,11 @@ How the Accessible Sidewalk Map is put together. The routing rules have their ow
 ```mermaid
 flowchart LR
     osm[(OpenStreetMap<br/>Overpass API)] -->|pipeline| db[(PostgreSQL + PostGIS<br/>nodes, edges, places)]
-    db -->|loaded once at startup| graph[In-memory Graph]
+    db -->|loaded once at startup| mem[In-memory Graph]
     web[React + ArcGIS map] -->|HTTP /api| api[FastAPI]
     api --> service[RouteService]
     service --> astar[A* + accessibility rules]
-    astar --> graph
+    astar --> mem
     service -->|nearest nodes| db
     api -->|places, network in view| db
     api -.->|Ask box| llm[LLM<br/>extracts from, to, profile]
@@ -47,7 +47,7 @@ psycopg, and values are always passed as parameters.
 
 ```mermaid
 flowchart LR
-    q[*.overpassql query] --> o[Overpass API] --> c[backend/data/*.json<br/>cache]
+    q["*.overpassql query"] --> o[Overpass API] --> c[backend/data/*.json<br/>cache]
     c --> n[build_rows<br/>+ split_ways] --> t1[(nodes, edges)]
     c --> p[build_place_rows<br/>+ aliases.json] --> t2[(places)]
 ```
