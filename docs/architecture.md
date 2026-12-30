@@ -260,7 +260,7 @@ serves the built files itself.
 
 ## Deployment
 
-The app is set up to run on a home Ubuntu server with Docker Compose.
+The app runs on a home Ubuntu server with Docker Compose.
 [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) provides the public HTTPS address, so no
 router port is opened.
 

@@ -8,7 +8,9 @@ stroller routing is unreliable. In wheelchair mode this app avoids mapped stairs
 slopes over 8%, penalizes unpaved and unmapped-sidewalk stretches, and warns where the data does
 not say whether there is a curb ramp.
 
-> **Live demo:** _PLACEHOLDER: link to be added. The site is not live yet._
+> **Live demo:** <https://aarhomeserver.tail099ad0.ts.net>
+>
+> It runs on a home server, so it may sometimes be offline.
 
 ![The app showing a wheelchair route from Helen C. White Hall (College Library) to the Wisconsin State Capitol, drawn in blue on a map of campus and downtown Madison. The side panel shows the Ask box, start and end fields, the Wheelchair profile, about 26 minutes, 1.6 km, and the warning "Curb ramp unknown".](docs/screenshot.png)
 
@@ -200,7 +202,7 @@ GitHub Actions runs the backend and frontend checks on every push and pull reque
 
 ## Deployment
 
-The app is set up to run on a home Ubuntu server:
+The live demo runs on a home Ubuntu server:
 
 - **Docker Compose** runs two containers: the app (`app`) and PostGIS (`db`).
 - **Tailscale Funnel** gives it a public HTTPS address with no open router ports.
