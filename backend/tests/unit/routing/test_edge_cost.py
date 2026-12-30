@@ -99,12 +99,21 @@ def test_crossing_with_no_curb_tags() -> None:
 
 
 @pytest.mark.parametrize("kerb", sorted(PASSABLE_KERBS))
-def test_crossing_with_a_known_passable_curb(kerb: str) -> None:
-    """A passable curb at either end clears the crossing when neither end is raised."""
+def test_crossing_with_passable_curbs(kerb: str) -> None:
+    """Passable curbs at both ends clear the crossing completely."""
     edge = make_edge(footway="crossing")
-    assert_free(assess_edge(edge, STANDARD, kerb, None))
-    assert_free(assess_edge(edge, WHEELCHAIR, kerb, None))
-    assert_free(assess_edge(edge, WHEELCHAIR, None, kerb))
+    assert_free(assess_edge(edge, STANDARD, kerb, "lowered"))
+    assert_free(assess_edge(edge, WHEELCHAIR, kerb, "lowered"))
+
+
+@pytest.mark.parametrize("unknown", [None, "yes"])
+@pytest.mark.parametrize("passable", sorted(PASSABLE_KERBS))
+def test_crossing_with_one_unknown_curb(passable: str, unknown: str | None) -> None:
+    """One unknown side warns without a penalty, whichever end it is on."""
+    edge = make_edge(footway="crossing")
+    assert_free(assess_edge(edge, STANDARD, passable, unknown))
+    assert_caution(assess_edge(edge, WHEELCHAIR, passable, unknown), 1.0, "curb ramp unknown")
+    assert_caution(assess_edge(edge, WHEELCHAIR, unknown, passable), 1.0, "curb ramp unknown")
 
 
 @pytest.mark.parametrize("surface", sorted(UNPAVED_SURFACES))

@@ -149,13 +149,17 @@ def _assess_wheelchair(edge: Edge, from_node: Node, to_node: Node) -> Assessment
 
     # Curbs only matter where the path actually crosses a road, not where it passes beside one.
     if edge.is_crossing:
-        kerbs = {from_node.kerb, to_node.kerb}
+        kerbs = (from_node.kerb, to_node.kerb)
+        # Untagged, or tagged with a value we don't recognize: either way, we don't know.
+        unknown_count = sum(kerb not in PASSABLE_KERBS for kerb in kerbs)
         if "raised" in kerbs:
             block_reasons.append("a raised curb with no ramp")
-        elif kerbs.isdisjoint(PASSABLE_KERBS):
-            # Untagged, or tagged with a value we don't recognize: either way, we don't know.
-            factor *= WHEELCHAIR_UNKNOWN_CURB_FACTOR
+        elif unknown_count > 0:
             warnings.append("curb ramp unknown")
+            # One known passable curb suggests the crossing was built with ramps, so a single
+            # unknown side is only a warning. Knowing nothing about either side also costs extra.
+            if unknown_count == 2:
+                factor *= WHEELCHAIR_UNKNOWN_CURB_FACTOR
 
     if edge.surface in UNPAVED_SURFACES:
         factor *= WHEELCHAIR_UNPAVED_FACTOR

@@ -238,12 +238,18 @@ Factors **multiply**. All factor constants sit at the top of the module.
 | `highway=steps` | ×1.0 | blocked | "stairs" |
 | `wheelchair=no` | ×1.0 | blocked | "a path marked not wheelchair accessible" |
 | Crossing, a curb at either end is `raised` | ×1.0 | blocked | "a raised curb with no ramp" |
-| Crossing, no curb tag at either end | ×1.0 | ×1.5 | "curb ramp unknown" |
-| Crossing, a known passable curb (`lowered`, `flush`, `no`, `rolled`) and none raised | ×1.0 | ×1.0 | |
+| Crossing, both curbs unknown | ×1.0 | ×1.5 | "curb ramp unknown" |
+| Crossing, one passable curb and one unknown | ×1.0 | ×1.0 | "curb ramp unknown" (warning only) |
+| Crossing, both curbs passable | ×1.0 | ×1.0 | |
 | Unpaved surface (`gravel dirt grass sand unpaved fine_gravel ground earth mud pebblestone woodchips`) | ×1.2 | ×3.0 | "unpaved surface" |
 | Incline > 8% (absolute) | ×1.0 | blocked | "an incline steeper than 8%" |
 | Incline 5–8% inclusive | ×1.0 | ×2.0 | "steep incline (5–8%)" |
 | Road with no sidewalk (`highway` in `residential service unclassified tertiary secondary primary living_street`) | ×1.1 | ×1.3 | "no sidewalk mapped (walks along a road)" |
+
+For crossings, *passable* means `kerb` is `lowered`, `flush`, `no` or `rolled`. *Unknown* means the tag
+is missing or has any value other than those and `raised`. A raised curb blocks whatever the other
+side is. One unknown side adds a warning without raising the cost, so the crossing is `caution` on the
+map but routing doesn't avoid it. STANDARD never gets warnings.
 
 Incline parsing: `"6%"`, `"-10 %"`, `"5°"` (convert with `tan`). Values without a number
 (`up`, `down`, `yes`) are ignored.
