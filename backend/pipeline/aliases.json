@@ -5,7 +5,7 @@
   {"name": "Wisconsin State Capitol", "aliases": ["capitol", "state capitol"]},
   {"name": "Bascom Hall", "aliases": ["Bascom"]},
   {"name": "Memorial Library", "aliases": ["Memlib"]},
-  {"name": "Computer Sciences and Statistics", "aliases": ["CS building"]},
+  {"name": "Computer Sciences Building", "aliases": ["CS building"]},
   {"name": "Camp Randall Stadium", "aliases": ["Camp Randall"]},
   {"name": "Kohl Center", "aliases": ["Kohl"]},
   {"name": "Chazen Museum of Art", "aliases": ["Chazen"]},
