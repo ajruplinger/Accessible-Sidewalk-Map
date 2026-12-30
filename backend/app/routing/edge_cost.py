@@ -126,16 +126,18 @@ def parse_incline_percent(text: str | None) -> float | None:
     return value
 
 
-def _curbs_of_lone_piece(from_node: Node, to_node: Node) -> CrossingCurbs:
+def _curbs_of_lone_piece(edge: Edge, from_node: Node, to_node: Node) -> CrossingCurbs:
     """Judge a crossing edge by its own two ends, for edges `mark_crossings` hasn't seen.
 
     This is right when the edge is the whole crossing and too cautious when it is only a piece.
+    Two ends can't show all four curbs of a crossing with an island, so that is never fully known.
     """
+    has_island = edge.crossing_island or from_node.crossing_island or to_node.crossing_island
     # Untagged, or tagged with a value we don't recognize: either way, we don't know.
     passable_count = sum(node.kerb in PASSABLE_KERBS for node in (from_node, to_node))
-    if passable_count == 2:
+    if passable_count == 2 and not has_island:
         return CrossingCurbs.ALL_PASSABLE
-    return CrossingCurbs.SOME_PASSABLE if passable_count == 1 else CrossingCurbs.NONE_PASSABLE
+    return CrossingCurbs.SOME_PASSABLE if passable_count else CrossingCurbs.NONE_PASSABLE
 
 
 def _assess_standard(edge: Edge) -> Assessment:
@@ -161,7 +163,7 @@ def _assess_wheelchair(edge: Edge, from_node: Node, to_node: Node) -> Assessment
 
     # Curbs only matter where the path actually crosses a road, not where it passes beside one.
     if edge.is_crossing:
-        curbs = edge.crossing_curbs or _curbs_of_lone_piece(from_node, to_node)
+        curbs = edge.crossing_curbs or _curbs_of_lone_piece(edge, from_node, to_node)
         # A raised curb blocks the pieces that touch it, whatever the whole crossing looks like,
         # so no route can pass over it.
         if "raised" in (from_node.kerb, to_node.kerb):

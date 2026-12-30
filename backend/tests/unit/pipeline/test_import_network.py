@@ -121,6 +121,14 @@ def test_lit_becomes_a_bool(raw: str, stored: bool | None) -> None:
     assert build_rows(two_node_way({}, {"lit": raw})).edges[0].lit is stored
 
 
+@pytest.mark.parametrize(("raw", "stored"), [("yes", True), ("no", False), ("maybe", None)])
+def test_island_tag_is_read_from_ways_and_nodes(raw: str, stored: bool | None) -> None:
+    on_way = build_rows(two_node_way({}, {"crossing:island": raw}))
+    assert (on_way.edges[0].crossing_island, on_way.nodes[0].crossing_island) == (stored, None)
+    on_node = build_rows(two_node_way({"crossing:island": raw}, {}))
+    assert (on_node.edges[0].crossing_island, on_node.nodes[0].crossing_island) == (None, stored)
+
+
 def test_missing_node_is_an_error_instead_of_a_wrong_shape() -> None:
     sample: dict[str, Any] = {"elements": SAMPLE["elements"][1:]}
     with pytest.raises(PipelineError, match="Way 100 uses node 1"):

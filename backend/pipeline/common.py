@@ -94,9 +94,9 @@ def run_in_database[T](work: Callable[[psycopg.Connection], T]) -> T:
     try:
         with psycopg.connect(settings.database_url) as connection:
             return work(connection)
-    except psycopg.errors.UndefinedTable as error:
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn) as error:
         raise PipelineError(
-            "The database tables don't exist yet. Run `alembic upgrade head` first."
+            "The database tables are missing or out of date. Run `alembic upgrade head` first."
         ) from error
     except psycopg.OperationalError as error:
         raise PipelineError(

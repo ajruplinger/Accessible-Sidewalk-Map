@@ -17,6 +17,11 @@ from dataclasses import replace
 from app.routing.edge_cost import PASSABLE_KERBS, ROAD_HIGHWAYS
 from app.routing.graph import CrossingCurbs, Edge, Node
 
+# Paths on a traffic island add up to a few meters, while a street corner's sidewalks carry on. For
+# Madison's clear crossings tagged with an island, the islands have at most 14 m of paths (not
+# counting ones tagged footway=traffic_island) and the corners at least 250 m.
+MAX_ISLAND_PATHS_M = 30.0
+
 # Every edge touching each node, by node id.
 type EdgesByNode = dict[int, list[Edge]]
 
@@ -80,8 +85,9 @@ def _judge(pieces: list[Edge], nodes: dict[int, Node], edges_at: EdgesByNode) ->
 
     All of these must hold for a crossing to be clear:
     1. No mapped curb is raised or of unknown height.
-    2. There are two passable curbs for each road crossed (so four with a middle island), and at
-       least two when no road is recorded.
+    2. There are two passable curbs for each road crossed (so four on a divided road), and at
+       least two when no road is recorded. A crossing tagged as having an island also needs four,
+       unless it ends on the island: then one of its own two curbs is the island's.
     3. Every piece touches a passable curb. This catches curbs that are all on one side.
     """
     node_ids = {node_id for piece in pieces for node_id in (piece.source, piece.target)}
@@ -93,13 +99,72 @@ def _judge(pieces: list[Edge], nodes: dict[int, Node], edges_at: EdgesByNode) ->
     # A curb tag in the middle of the road doesn't say which side it describes.
     curb_ids = passable_ids - road_ids
     no_bad_curb = not any(_is_unusable_curb(nodes[node_id]) for node_id in node_ids)
-    enough_curbs = len(curb_ids) >= 2 * max(1, len(road_ids))
+    needed = 2 * max(1, len(road_ids))
+    if _has_island(pieces, nodes) and not _ends_on_island(pieces, edges_at):
+        needed = max(needed, 4)  # two outer curbs and two on the island
+    enough_curbs = len(curb_ids) >= needed
     every_piece_covered = all(
         piece.source in curb_ids or piece.target in curb_ids for piece in pieces
     )
     if no_bad_curb and enough_curbs and every_piece_covered:
         return CrossingCurbs.ALL_PASSABLE
     return CrossingCurbs.SOME_PASSABLE
+
+
+def _has_island(pieces: list[Edge], nodes: dict[int, Node]) -> bool:
+    """Whether OSM records a traffic island on this crossing, on its way or on its road node.
+
+    One "yes" is enough, even if the other tag says "no". A missing tag proves nothing.
+    """
+    return any(
+        piece.crossing_island
+        or nodes[piece.source].crossing_island
+        or nodes[piece.target].crossing_island
+        for piece in pieces
+    )
+
+
+def _ends_on_island(pieces: list[Edge], edges_at: EdgesByNode) -> bool:
+    """Whether this crossing is only one half: from the sidewalk to the island, or back.
+
+    Mappers often draw a crossing with an island as three ways, and the middle one is a path. Its
+    ends are the island's curbs, and each belongs to the half that touches it.
+    """
+    piece_ids = {piece.id for piece in pieces}
+    node_ids = {node_id for piece in pieces for node_id in (piece.source, piece.target)}
+    return any(
+        any(edge.footway == "traffic_island" for edge in edges_at[node_id])
+        or _is_tiny_and_enclosed(node_id, piece_ids, edges_at)
+        for node_id in node_ids
+    )
+
+
+def _is_tiny_and_enclosed(start: int, piece_ids: set[int], edges_at: EdgesByNode) -> bool:
+    """Whether the paths from a point only lead, within a few meters, to another crossing.
+
+    This recognizes an island whose middle way is tagged as an ordinary sidewalk. A street corner
+    fails the test because its sidewalk carries on down the street.
+    """
+    seen_nodes = {start}
+    seen_edges: set[int] = set()
+    queue = deque([start])
+    paths_m = 0.0
+    meets_other_crossing = False
+    while queue:
+        for edge in edges_at[queue.popleft()]:
+            if edge.is_crossing or _is_road(edge) or edge.id in seen_edges:
+                continue
+            seen_edges.add(edge.id)
+            paths_m += edge.length_m
+            if paths_m > MAX_ISLAND_PATHS_M:
+                return False
+            for node_id in {edge.source, edge.target} - seen_nodes:
+                seen_nodes.add(node_id)
+                queue.append(node_id)
+                meets_other_crossing |= any(
+                    other.is_crossing and other.id not in piece_ids for other in edges_at[node_id]
+                )
+    return meets_other_crossing
 
 
 def _is_road(edge: Edge) -> bool:

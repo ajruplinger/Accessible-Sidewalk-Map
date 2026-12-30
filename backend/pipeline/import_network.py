@@ -38,6 +38,7 @@ class NodeRow:
     kerb: str | None
     tactile_paving: bool | None
     barrier: str | None
+    crossing_island: bool | None
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class EdgeRow:
     wheelchair: str | None
     crossing: str | None
     lit: bool | None
+    crossing_island: bool | None
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,7 @@ def build_rows(overpass_json: OverpassJson) -> NetworkRows:
                 wheelchair=tags.get("wheelchair"),
                 crossing=tags.get("crossing"),
                 lit=_yes_no(tags.get("lit")),
+                crossing_island=_yes_no(tags.get("crossing:island")),
             )
         )
 
@@ -127,21 +130,22 @@ def replace_network(connection: psycopg.Connection, rows: NetworkRows) -> Networ
         # Nodes go first because edges.source and edges.target are foreign keys to them.
         # PostGIS points are (x, y), which means longitude before latitude.
         cursor.executemany(
-            """INSERT INTO nodes (id, geom, kerb, tactile_paving, barrier)
+            """INSERT INTO nodes (id, geom, kerb, tactile_paving, barrier, crossing_island)
                VALUES (%(id)s, ST_SetSRID(ST_MakePoint(%(lon)s, %(lat)s), 4326),
-                       %(kerb)s, %(tactile_paving)s, %(barrier)s)""",
+                       %(kerb)s, %(tactile_paving)s, %(barrier)s, %(crossing_island)s)""",
             [asdict(node) for node in rows.nodes],
         )
         # The ::geography cast makes ST_Length return meters. Plain 4326 geometry would
         # give a meaningless length in degrees.
         cursor.executemany(
             """INSERT INTO edges (osm_way_id, source, target, geom, length_m, highway, footway,
-                                  surface, incline, wheelchair, crossing, lit)
+                                  surface, incline, wheelchair, crossing, lit,
+                                  crossing_island)
                VALUES (%(osm_way_id)s, %(source)s, %(target)s,
                        ST_GeomFromText(%(wkt)s, 4326),
                        ST_Length(ST_GeomFromText(%(wkt)s, 4326)::geography),
                        %(highway)s, %(footway)s, %(surface)s, %(incline)s, %(wheelchair)s,
-                       %(crossing)s, %(lit)s)""",
+                       %(crossing)s, %(lit)s, %(crossing_island)s)""",
             [asdict(edge) for edge in rows.edges],
         )
         cursor.execute(
@@ -186,6 +190,7 @@ def _node_row(node: OverpassJson) -> NodeRow:
         kerb=kerb if kerb in KNOWN_KERBS else None,
         tactile_paving=_yes_no(tags.get("tactile_paving")),
         barrier=tags.get("barrier"),
+        crossing_island=_yes_no(tags.get("crossing:island")),
     )
 
 

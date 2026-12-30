@@ -9,6 +9,8 @@ Layouts are drawn as strings, one symbol per graph node, read from one sidewalk 
 `|` after a node means the mapper started a new OSM way there.
 """
 
+from dataclasses import replace
+
 import pytest
 
 from app.routing.astar import RouteResult, route
@@ -182,3 +184,102 @@ def test_everything_else_is_left_alone() -> None:
     assert [edge.id for edge in marked] == [50, *(edge.id for edge in edges)]
     assert marked[0] is dangling
     assert all(edge.crossing_curbs is None for edge in marked if not edge.is_crossing)
+
+
+# --- Traffic islands ---
+
+
+def tag_island(
+    layout: str, on: str, value: bool | None = True, middle: str | None = None
+) -> tuple[list[Node], list[Edge]]:
+    """Draw a layout whose crossing ways or road nodes carry the crossing:island tag.
+
+    `middle` replaces the third crossing piece by a path with that footway value, which is how
+    mappers draw an island as a way of its own.
+    """
+    nodes, edges = draw(layout)
+    roads = {e.source for e in edges if e.highway == "residential"}
+    if on == "node":
+        nodes = [replace(n, crossing_island=value) if n.id in roads else n for n in nodes]
+    else:
+        edges = [replace(e, crossing_island=value) if e.is_crossing else e for e in edges]
+    if middle is not None:
+        edges = [replace(e, footway=middle) if e.id == 3 else e for e in edges]
+        # The mapper draws each half as a way of its own.
+        edges = [replace(e, osm_way_id=2) if e.id in (4, 5) else e for e in edges]
+    return nodes, edges
+
+
+def judge(nodes: list[Node], edges: list[Edge]) -> list[CrossingCurbs | None]:
+    """Return the verdict on each crossing piece."""
+    return [edge.crossing_curbs for edge in mark_crossings(nodes, edges) if edge.is_crossing]
+
+
+@pytest.mark.parametrize("on", ["way", "node"])
+@pytest.mark.parametrize("layout", ["PrP", "sPrPs", "PPrP"])
+def test_unmapped_island_warns_without_a_penalty(layout: str, on: str) -> None:
+    """Both outer curbs are fine, but nobody recorded the curbs of the island in the middle."""
+    nodes, edges = tag_island(layout, on)
+    assert set(judge(nodes, edges)) == {SOME}
+    goal = sum(node.id < SIDE_ROW for node in nodes) - 1
+    result = route(Graph.build(nodes, mark_crossings(nodes, edges)), 0, goal, Profile.WHEELCHAIR)
+    assert result is not None
+    assert result.warnings == ("curb ramp unknown",)
+    assert result.cost == pytest.approx(result.distance_m)
+
+
+@pytest.mark.parametrize("on", ["way", "node"])
+@pytest.mark.parametrize("layout", ["PrPPrP", "PPrPP"])
+def test_island_with_four_passable_curbs_is_clear(layout: str, on: str) -> None:
+    """The island is known to be passable, whether the road is drawn as two lines or as one."""
+    assert set(judge(*tag_island(layout, on))) == {ALL}
+
+
+@pytest.mark.parametrize("on", ["way", "node"])
+@pytest.mark.parametrize("value", [False, None])
+def test_no_island_or_no_tag_changes_nothing(on: str, value: bool | None) -> None:
+    """NULL is also what a migrated database holds until the network is imported again."""
+    for layout in ("PrP", "Prs", "srs", "RrP", "PrrP"):
+        assert judge(*tag_island(layout, on, value)) == verdicts(layout)
+
+
+def test_yes_on_one_tag_outweighs_no_on_the_other() -> None:
+    """When the way and its road node disagree, the island might exist."""
+    nodes, edges = tag_island("PrP", "node")
+    edges = [replace(edge, crossing_island=False) for edge in edges]
+    assert set(judge(nodes, edges)) == {SOME}
+
+
+@pytest.mark.parametrize("middle", ["traffic_island", "sidewalk"])
+def test_island_drawn_as_its_own_way_is_clear_when_its_curbs_are_known(middle: str) -> None:
+    """Regression: each half has one outer and one island curb, so two curbs are all it needs.
+
+    This is how most islands in Madison are drawn. Asking each half for four curbs would warn
+    about crossings where all four are mapped and passable.
+    """
+    assert judge(*tag_island("PrPPrP", "way", middle=middle)) == [ALL] * 4
+    # An unknown island curb only affects the half that touches it.
+    assert judge(*tag_island("PrP?rP", "way", middle=middle)) == [ALL, ALL, SOME, SOME]
+
+
+@pytest.mark.parametrize("raised_layout", ["PrRPrP", "PrPRrP"])
+def test_raised_island_curb_blocks_every_route(raised_layout: str) -> None:
+    """The island rule never opens a way over a raised curb."""
+    for middle in (None, "traffic_island"):
+        nodes, edges = tag_island(raised_layout, "way", middle=middle)
+        graph = Graph.build(nodes, mark_crossings(nodes, edges))
+        assert route(graph, 0, 5, Profile.WHEELCHAIR) is None
+
+
+def test_street_corner_is_not_mistaken_for_an_island() -> None:
+    """A long sidewalk between two crossings means the crossing ends at a corner."""
+    nodes, edges = tag_island("PrPPrP", "way", middle="sidewalk")
+    edges = [replace(edge, length_m=250.0) if edge.id == 3 else edge for edge in edges]
+    assert judge(nodes, edges) == [SOME] * 4
+
+
+def test_short_dead_end_is_not_mistaken_for_an_island() -> None:
+    """A stub that leads to no other crossing is just a sidewalk nobody finished mapping."""
+    nodes, edges = tag_island("sPrP", "way")
+    edges = [replace(edge, length_m=5.0) if edge.id >= SIDE_ROW else edge for edge in edges]
+    assert judge(nodes, edges) == [SOME] * 3
