@@ -1,14 +1,29 @@
-# Production stack for one EC2 instance: database + app + HTTPS proxy.
+# Production stack for one home server: database + app. Tailscale Funnel, which runs on the server
+# itself and not in Docker, provides the public HTTPS address. infra/README.md has the full guide.
 # Run from the repo root:
 #   docker compose --env-file .env -f infra/docker-compose.prod.yml up -d
 #
 # ${NAME:?message} means "stop with this message if NAME is missing or empty".
+# ${NAME:-value} means "use this value if NAME is missing or empty".
 name: sidewalk-map
+
+# Settings shared by every service below ("&" names a block, "*" reuses it).
+# The "local" log driver keeps at most about 100 MB per container, so logs can't fill the disk.
+# Setting it here leaves Docker's server-wide settings, and other containers, alone.
+x-logging: &logging
+  driver: local
+# The mem_limit values stop this app from starving the rest of the server. With the real map data
+# loaded and 45 full-map requests at once, app peaked at about 950 MB and db at 275 MB; importer
+# used 80 MB. The limits leave at least double that. Going over one stops only that container.
 
 services:
   db:
     image: postgis/postgis:16-3.4
     restart: unless-stopped
+    logging: *logging
+    # Programs in the container can never gain more rights than they started with.
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
     environment:
       POSTGRES_DB: sidewalks
       POSTGRES_USER: sidewalks
@@ -26,50 +41,49 @@ services:
       start_period: 30s
 
   app:
-    # deploy.yml sets IMAGE_TAG to the exact commit; commands typed by hand use "latest".
-    image: ghcr.io/ajruplinger/accessible-sidewalk-map:${IMAGE_TAG:-latest}
+    # GitHub publishes each version under its commit hash. infra/update.sh downloads one and gives
+    # it the local name "installed", so commands typed by hand use the same version.
+    image: ghcr.io/ajruplinger/accessible-sidewalk-map:${IMAGE_TAG:-installed}
     restart: unless-stopped
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    # Linux splits root's powers into "capabilities". The app runs as an ordinary user and needs none.
+    cap_drop: [ALL]
+    mem_limit: 2g
     # Update the schema, then start the server. "&&" means a failed migration stops the start.
     # "exec" replaces the shell with Uvicorn so it receives Docker's stop signal directly.
     command:
       - sh
       - -c
       - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      # Server port:container port. 127.0.0.1 means only programs on the server itself, such as
+      # Tailscale, can connect. Other devices on the home network can't.
+      - "127.0.0.1:${APP_PORT:-18430}:8000"
     environment:
       # The password sits inside a URL, so it must be URL-safe (infra/README.md generates hex).
       DATABASE_URL: postgresql://sidewalks:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/sidewalks
       # Optional. Without a key only the Ask box is unavailable.
       LLM_API_KEY: ${LLM_API_KEY:-}
-      # Safe only because the app has no published port, so every request comes through Caddy,
-      # and Caddy replaces any X-Forwarded-For header a client tries to fake.
+      # Repeats the default in backend/app/config.py, because passing an empty value would override
+      # it. infra/smoke-test.sh checks that the two match.
+      LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
+      # Safe only because visitors can't connect to the app directly. They come through Tailscale,
+      # which discards any X-Forwarded-For header they send and writes their real address instead.
       TRUST_PROXY_HEADERS: "true"
     depends_on:
       db:
         condition: service_healthy
 
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
-    ports:
-      - "80:80"     # certificate checks and the redirect to HTTPS
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      # Keeps certificates between restarts. Without it, every new container would request new
-      # ones and could hit Let's Encrypt's rate limits.
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      app:
-        condition: service_healthy
-
   # One-off job, skipped by a normal "up" because of the profile. Run it with:
   #   docker compose --env-file .env -f infra/docker-compose.prod.yml run --rm importer
   importer:
-    image: ghcr.io/ajruplinger/accessible-sidewalk-map:${IMAGE_TAG:-latest}
+    image: ghcr.io/ajruplinger/accessible-sidewalk-map:${IMAGE_TAG:-installed}
     profiles: ["tools"]
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
     command:
       - sh
       - -c
@@ -85,5 +99,3 @@ services:
 
 volumes:
   pgdata:
-  caddy_data:
-  caddy_config:
