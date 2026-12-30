@@ -439,9 +439,12 @@ second LLM call: the frontend calls `/api/route?fromPlace=&toPlace=` directly.
 - `anthropic_client.py`: one tool, `find_accessible_route(from_place: str, to_place: str, profile: "standard"|"wheelchair")`,
   with `tool_choice` auto. A text-only reply means "not a route request" → `None`. Timeout of 15 s.
   The API key comes from `LLM_API_KEY`; a missing key raises `LlmError` without a network call.
-  System prompt rules: call the tool only for route or direction requests; copy place names as
-  written, fixing obvious typos and dropping a leading "the"; **never choose between similarly named
-  places** (pass "union", not "Memorial Union"); profile is wheelchair if the user mentions a
+  System prompt rules: call the tool only for route or direction requests; correct
+  the spelling of misspelled words in place names, but otherwise keep the user's name (nicknames and
+  abbreviations included), dropping a leading "the"; **never choose between similarly named
+  places** (pass "union", not "Memorial Union") or complete a name. The tool and parameter
+  descriptions repeat the spelling rule and must agree with the prompt, and no example may be copied
+  from the eval questions. Profile is wheelchair if the user mentions a
   wheelchair, accessibility, stroller, walker, mobility scooter, crutches, avoiding stairs or
   step-free; otherwise standard.
 - `ask_service.py`: text (blank or > 500 chars → error, no LLM call) → `parse` (any exception →

@@ -1,6 +1,8 @@
 """AnthropicClient tests. The real SDK builds each request, but a fake transport answers it."""
 
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 import anthropic
@@ -10,6 +12,8 @@ import pytest
 from app.ai.anthropic_client import AnthropicClient
 from app.ai.llm import LlmError, ToolCall
 from app.routing.edge_cost import Profile
+
+EVAL_QUESTIONS = Path(__file__).resolve().parents[4] / "eval" / "ask_questions.jsonl"
 
 GOOD_INPUT = {"from_place": "union", "to_place": "Bascom Hall", "profile": "wheelchair"}
 
@@ -91,6 +95,36 @@ def test_request_offers_one_optional_strict_tool() -> None:
     schema = tool["input_schema"]
     assert list(schema["properties"]) == schema["required"] == list(GOOD_INPUT)
     assert schema["properties"]["profile"]["enum"] == ["standard", "wheelchair"]
+
+
+def test_instructions_agree_about_place_names() -> None:
+    """Every text the model reads asks for corrected spelling, and none asks for a plain copy."""
+    api = FakeApi(reply("end_turn"))
+    api.client().parse("hello")
+    body = json.loads(api.requests[0].content)
+    (tool,) = body["tools"]
+    places = [tool["input_schema"]["properties"][name] for name in ("from_place", "to_place")]
+    for text in [body["system"], tool["description"], *(place["description"] for place in places)]:
+        assert re.search("spell", text), text
+        assert "user's name for" in text
+        assert not re.search("as the user wrote|own wording|in the user's words", text), text
+    # Correcting spelling must not loosen the rule against choosing a place for the user.
+    assert "Never choose between similarly named places" in body["system"]
+    assert 'pass "union", not "Memorial Union" or "Union South"' in body["system"]
+
+
+def test_prompt_examples_are_not_eval_questions() -> None:
+    """An example copied from the eval would give away an answer and inflate the score."""
+    api = FakeApi(reply("end_turn"))
+    api.client().parse("hello")
+    quoted = set(re.findall('"([^"]+)"', json.loads(api.requests[0].content)["system"]))
+    # These aren't new examples: "the union" is the rule from PLAN.md 10, the rest are keywords.
+    quoted -= {"the", "the union", "union", "Memorial Union", "Union South"}
+    quoted -= {"wheelchair", "standard"}
+    assert "Vylas Hal" in quoted
+    lines = EVAL_QUESTIONS.read_text(encoding="utf-8").splitlines()
+    questions = " | ".join(json.loads(line)["text"] for line in lines).lower()
+    assert [example for example in quoted if example.lower() in questions] == []
 
 
 def test_request_times_out_after_15_seconds() -> None:
