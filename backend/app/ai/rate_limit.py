@@ -91,9 +91,10 @@ class RateLimiter:
 def client_address(socket_host: str | None, forwarded_for: str | None, trust_proxy: bool) -> str:
     """Return the IP address to count a request against.
 
-    Behind Caddy every connection comes from Caddy, and the visitor's address is in the
-    X-Forwarded-For header. Anyone can send that header, so it is used only when the settings say
-    a trusted proxy sets it. Otherwise a client could dodge the limit by inventing addresses.
+    In production every connection comes from Tailscale on the same server, which puts the
+    visitor's address in the X-Forwarded-For header and discards any value the visitor sent.
+    Without such a proxy anyone could fill in the header and dodge the limit by inventing
+    addresses, so it is used only when the settings say a trusted proxy sets it.
     """
     if trust_proxy and forwarded_for:
         first_hop = forwarded_for.split(",")[0].strip()

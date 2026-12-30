@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from psycopg_pool import ConnectionPool
 
@@ -45,6 +46,9 @@ def create_app(config: Settings = settings) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    # Compress responses for browsers that accept it, which shrinks the map data several times over.
+    # The app does this itself because Tailscale, which sits in front of it, doesn't.
+    application.add_middleware(GZipMiddleware)
     register_error_handlers(application)
     application.include_router(routes.router)
     application.include_router(places.router)
