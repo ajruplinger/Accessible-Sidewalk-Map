@@ -21,7 +21,12 @@ jobs:
       - name: Format check
         run: ruff format --check .
       - name: Type check
-        run: mypy app
+        run: |
+          if [ -d pipeline ]; then
+            mypy app pipeline
+          else
+            mypy app
+          fi
       - name: Test
         run: pytest --cov=app --cov-fail-under=80
 

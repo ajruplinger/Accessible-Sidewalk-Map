@@ -65,7 +65,7 @@ EDGES = (
     _edge(6, 3, 6),
     _edge(7, 1, 6, "steps"),
     _edge(8, 2, 5, footway="crossing", crossing="marked"),
-    _edge(9, 4, 7, surface="gravel"),
+    _edge(9, 4, 7, "path", surface="gravel"),
     _edge(10, 5, 8),
     _edge(11, 7, 8),
     _edge(12, 8, 10, "steps"),
