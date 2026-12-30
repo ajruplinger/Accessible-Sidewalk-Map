@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class HealthResponse(BaseModel):
@@ -72,16 +72,25 @@ class FeatureCollection(BaseModel):
 
 
 class AskRequest(BaseModel):
-    """Natural language request for a walking route."""
+    """Natural language request for a walking route.
 
-    text: str = Field(min_length=1, max_length=500)
+    There are no length limits here on purpose. Breaking one would be a 400, but the contract
+    answers blank or too-long text with a normal `{"type": "error"}`, which AskService produces.
+    """
+
+    text: str = Field(description="1 to 500 characters, such as 'wheelchair route from A to B'")
 
 
 class AskRouteResponse(BaseModel):
     """Resolved route response for an Ask request."""
 
+    # `from` is a reserved word in Python, so the field is `from_` in code and "from" in JSON.
+    # Without populate_by_name, Pydantic would only accept the JSON name when building one. The two
+    # aliases mean the same as alias="from", but mypy would then insist on the JSON name too.
+    model_config = ConfigDict(populate_by_name=True)
+
     type: Literal["route"]
-    from_: PlaceResponse = Field(alias="from")
+    from_: PlaceResponse = Field(validation_alias="from", serialization_alias="from")
     to: PlaceResponse
     profile: Literal["standard", "wheelchair"]
     route: RouteFeature
@@ -98,11 +107,15 @@ class AskQuestion(BaseModel):
 class AskClarifyResponse(BaseModel):
     """Clarification response when a place name matches multiple places."""
 
+    model_config = ConfigDict(populate_by_name=True)  # see AskRouteResponse
+
     type: Literal["clarify"]
     question: str
     options: list[PlaceResponse]
     questions: list[AskQuestion]
-    from_: PlaceResponse | None = Field(default=None, alias="from")
+    from_: PlaceResponse | None = Field(
+        default=None, validation_alias="from", serialization_alias="from"
+    )
     to: PlaceResponse | None
     profile: Literal["standard", "wheelchair"]
 
