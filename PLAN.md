@@ -16,7 +16,7 @@ wheelchair users, avoids stairs, curbs without ramps, steep slopes and unpaved p
 on a map where the data says the network is accessible, risky or blocked.
 
 **Phase 1 (this plan):** OpenStreetMap data → PostGIS → A* routing in Python → FastAPI → React map,
-plus a natural-language "Ask" box (LLM tool calling), deployed on AWS with CI/CD.
+plus a natural-language "Ask" box (LLM tool calling), deployed on a home server with CI/CD.
 
 Later phases (not in this plan): Phase 2 detects sidewalks in aerial imagery (NAIP); Phase 3
 detects curb ramps in street photos (Mapillary) and feeds them into routing.
@@ -42,8 +42,8 @@ detects curb ramps in street photos (Mapillary) and feeds them into routing.
 | Backend tests | pytest, `testcontainers[postgres]` (real PostGIS), FastAPI `TestClient`, `pytest-cov` | |
 | Frontend tests | Vitest + React Testing Library | |
 | Lint and types | `ruff`, `mypy`; `eslint`, `tsc --noEmit` | |
-| CI/CD | GitHub Actions | Test on every push; deploy on merge to `main` |
-| Hosting | AWS EC2 (one small instance) running Docker Compose: db + app + Caddy | Caddy gives automatic HTTPS |
+| CI/CD | GitHub Actions | Test on every push; publish the image on merge to `main`; update the server with a script |
+| Hosting | A home server (Ubuntu, x86) running Docker Compose: db + app | Tailscale Funnel gives a public HTTPS address without a domain or open router ports |
 
 ---
 
@@ -89,11 +89,12 @@ Accessible-Sidewalk-Map/
 ├── docker-compose.yml             # dev: PostGIS only
 ├── .github/workflows/
 │   ├── ci.yml                     # backend + frontend checks on every push/PR
-│   └── deploy.yml                 # build image, push to GHCR, deploy to EC2 on main
+│   └── deploy.yml                 # build image and push it to GHCR on main
 ├── infra/
-│   ├── docker-compose.prod.yml    # db + app + caddy on EC2
-│   ├── Caddyfile
-│   └── README.md                  # one-time EC2 setup steps
+│   ├── docker-compose.prod.yml    # db + app on the home server
+│   ├── update.sh                  # run on the server: download a version and start it
+│   ├── smoke-test.sh              # run the production containers on a laptop
+│   └── README.md                  # server setup guide
 ├── docs/
 │   ├── architecture.md
 │   ├── accessibility-rules.md
@@ -467,7 +468,7 @@ second LLM call: the frontend calls `/api/route?fromPlace=&toPlace=` directly.
   RouteService (its errors become `{"type":"error"}`). It never raises to the controller.
 - `rate_limit.py`: token bucket, 10 requests/minute per client plus 500/day globally, with an
   injectable clock for tests. The client IP is the socket address, or the first `X-Forwarded-For`
-  hop only when `TRUST_PROXY_HEADERS=true` (prod, behind Caddy).
+  hop only when `TRUST_PROXY_HEADERS=true` (prod, behind Tailscale Funnel, which overwrites the header).
 - Tests replace the LLM with a fake class; no test touches the network.
 
 **Eval (`eval/`):** `ask_questions.jsonl` has 50+ lines
@@ -532,22 +533,34 @@ build).
 Python package and copies `frontend/dist` into the image as static files; it runs Uvicorn as a
 non-root user with a `HEALTHCHECK` on `/health`. The build context is the repo root.
 
-**`infra/docker-compose.prod.yml`:** `db` (PostGIS, named volume, no published port), `app`
-(GHCR image, env from `.env`, runs `alembic upgrade head` before starting), `caddy` (ports 80 and
-443, reverse proxy to `app:8000`, automatic HTTPS for `${DOMAIN}`), and an `importer` service under
-a `tools` profile that runs both pipeline imports against `db`.
+**Hosting.** The app runs on Aaron's home server. The first plan was an AWS EC2 instance with Caddy
+for HTTPS; it changed because the home server costs nothing extra. Tailscale Funnel accepts public
+HTTPS traffic for `https://<machine>.<tailnet>.ts.net` and passes it to the app on the server, so
+there is no domain, no reverse proxy container and no open router port.
+
+**`infra/docker-compose.prod.yml`:** `db` (PostGIS, named volume, no published port), `app` (GHCR
+image, env from `.env`, runs `alembic upgrade head` before starting, published on
+`127.0.0.1:${APP_PORT:-18430}` only), and an `importer` service under a `tools` profile that runs both
+pipeline imports against `db`. All have `no-new-privileges`, a size-limited log and a memory limit
+based on measurements; `app` and `importer` also drop all Linux capabilities.
+- `TRUST_PROXY_HEADERS=true` is safe because only programs on the server can reach the app's port, and
+  Tailscale replaces any `X-Forwarded-For` a visitor sends with their real address.
+- Funnel doesn't compress, so the app does, with Starlette's `GZipMiddleware`.
 
 **`deploy.yml`** (on push to `main`, after CI passes): build and push
-`ghcr.io/<owner>/accessible-sidewalk-map:{latest,sha}`, then SSH to the EC2 host (secrets
-`EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`), `cd ~/app && docker compose -f infra/docker-compose.prod.yml pull && up -d`,
-then poll `https://$DOMAIN/health`.
+`ghcr.io/<owner>/accessible-sidewalk-map:<commit hash>`. It stops there. GitHub can't reach the home
+server, and a self-hosted runner on a public repo could let outside code run at home.
 
-**`infra/README.md`:** one-time setup. AWS account with an **AWS Budgets billing alert**; a small
-EC2 instance (Ubuntu LTS); a security group allowing 80 and 443 from anywhere and 22 (SSH key only,
-password login off); install Docker; clone the repo; create `.env`; point the domain's DNS at the
-instance; first deploy; run the importer once; restart `app`.
+**`infra/update.sh [commit]`** (run on the server): download the image for the newest commit on `main`
+or the given one, check out the same commit, start it and wait until it is healthy. It removes only the
+image it replaced and never prunes, because other containers may run on the server.
 
-Secrets (never committed): `DB_PASSWORD`, `LLM_API_KEY`, `DOMAIN`, the EC2 SSH key.
+**`infra/README.md`:** the setup guide: check the server; install Docker if missing; create `.env`;
+start the app and import the map; check it privately; turn on Funnel for port 443 only, leaving existing
+`tailscale serve` entries private; update, troubleshoot and turn it off.
+
+Settings in `.env` (never committed): `DB_PASSWORD`, `LLM_API_KEY`, and optionally `LLM_MODEL` and
+`APP_PORT`. GitHub needs no deployment secrets.
 
 ---
 
@@ -572,7 +585,7 @@ don't own, describe it in your PR and stop; don't edit it.
 | **W1-P** | Data pipeline | `backend/pipeline/**`, `tests/unit/pipeline/` | §7 tests pass; dry run of `build_rows` on a cached sample works |
 | **W1-D** | Repositories | `app/network/repository.py`, `app/places/**`, `tests/integration/test_repositories.py`, `tests/unit/places/` | §8.1–8.2 and repository integration tests pass |
 | **W1-M** | Map UI | `frontend/src/components/**` (except AskBox, ClarifyOptions), `App.tsx`, styles | Works against mocked API responses; tests pass |
-| **W1-O** | Deployment | `backend/Dockerfile`, `infra/**`, `.github/workflows/deploy.yml`, `.dockerignore` | Image builds locally; compose prod config validates; deploy workflow skips cleanly when secrets are absent |
+| **W1-O** | Deployment | `backend/Dockerfile`, `infra/**`, `.github/workflows/deploy.yml`, `.dockerignore` | Image builds locally; compose prod config validates; deploy workflow publishes an image without extra secrets |
 
 ### Wave 2 (after W1-R and W1-D)
 
@@ -592,8 +605,8 @@ don't own, describe it in your PR and stop; don't edit it.
 1. Review and merge each PR. Read its "How this works" section first.
 2. After W1-P and W1-D: run the real import locally, check the data in QGIS, fix `aliases.json`
    names, and record node/edge/km counts.
-3. Before W1-O goes live: create the AWS account and billing alert, pick a domain, and add GitHub
-   secrets.
+3. Before W1-O goes live: set a monthly spend limit in the Claude Console, follow `infra/README.md` on
+   the server, and check that existing `tailscale serve` entries are still private.
 4. Before W3-AI's eval: add an LLM API key; run the eval, then record baseline accuracy and each
    improvement.
 5. Write the ADRs in `docs/decisions/` in your own words: 0001 Python/FastAPI, 0002 SQL vs ORM,
