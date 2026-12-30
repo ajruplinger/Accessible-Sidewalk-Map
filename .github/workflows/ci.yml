@@ -23,14 +23,9 @@ jobs:
       - name: Routing coverage (at least 90%)
         run: pytest tests/unit/routing --cov=app.routing --cov-fail-under=90
       - name: Type check
-        run: |
-          if [ -d pipeline ]; then
-            mypy app pipeline
-          else
-            mypy app
-          fi
+        run: mypy app pipeline
       - name: Test
-        run: pytest --cov=app --cov-fail-under=80
+        run: pytest --cov=app --cov=pipeline --cov-fail-under=80
 
   frontend:
     runs-on: ubuntu-latest

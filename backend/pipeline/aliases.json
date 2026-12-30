@@ -1,0 +1,14 @@
+[
+  {"name": "Helen C. White Hall", "aliases": ["College Library"]},
+  {"name": "Memorial Union", "aliases": ["union", "Mem U"]},
+  {"name": "Union South", "aliases": ["union"]},
+  {"name": "Wisconsin State Capitol", "aliases": ["capitol", "state capitol"]},
+  {"name": "Bascom Hall", "aliases": ["Bascom"]},
+  {"name": "Memorial Library", "aliases": ["Memlib"]},
+  {"name": "Computer Sciences and Statistics", "aliases": ["CS building"]},
+  {"name": "Camp Randall Stadium", "aliases": ["Camp Randall"]},
+  {"name": "Kohl Center", "aliases": ["Kohl"]},
+  {"name": "Chazen Museum of Art", "aliases": ["Chazen"]},
+  {"name": "Van Hise Hall", "aliases": ["Van Hise"]},
+  {"name": "Grainger Hall", "aliases": ["Grainger"]}
+]
