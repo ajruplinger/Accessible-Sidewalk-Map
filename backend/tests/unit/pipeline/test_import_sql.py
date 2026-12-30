@@ -9,6 +9,7 @@ from collections.abc import Iterator
 import pytest
 from psycopg import Connection
 from test_import_network import SAMPLE as NETWORK_SAMPLE
+from test_import_network import two_node_way
 from test_import_places import SAMPLE as PLACES_SAMPLE
 
 from pipeline import import_network, import_places
@@ -61,6 +62,18 @@ def test_edge_geometry_starts_and_ends_at_its_nodes(
     assert mismatched == (0,)
     kerb = rolled_back.execute("SELECT kerb, tactile_paving FROM nodes WHERE id = 5").fetchone()
     assert kerb == ("lowered", True)
+
+
+def test_island_tags_are_stored(
+    rolled_back: Connection[object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    island = {"crossing:island": "yes"}
+    sample = two_node_way(island, island)
+    monkeypatch.setattr(import_network, "load_overpass", lambda *args: sample)
+    import_network.main([])
+    assert rolled_back.execute("SELECT crossing_island FROM edges").fetchall() == [(True,)]
+    nodes = rolled_back.execute("SELECT crossing_island FROM nodes ORDER BY id").fetchall()
+    assert nodes == [(True,), (None,)]
 
 
 def test_places_import_stores_aliases_and_warns_about_unmatched_ones(
