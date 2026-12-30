@@ -110,7 +110,7 @@ Accessible-Sidewalk-Map/
 │   │   ├── main.py                # create_app(), lifespan, router registration, static files
 │   │   ├── config.py              # Settings (pydantic-settings)
 │   │   ├── db.py                  # connection pool
-│   │   ├── routing/               # PURE: geo.py, graph.py, edge_cost.py, astar.py
+│   │   ├── routing/               # PURE: geo.py, graph.py, edge_cost.py, crossings.py, astar.py
 │   │   ├── network/               # repository.py (SQL), loader.py (DB → Graph)
 │   │   ├── places/                # repository.py, resolver.py
 │   │   ├── services/route_service.py   # snap, route, explain failures
@@ -150,7 +150,7 @@ ADR 0001 template) stays and gets extended. Move `test_health.py` into `tests/un
 
 ## 5. Database schema
 
-Three Alembic migrations, each written as raw SQL with `op.execute(...)`:
+Four Alembic migrations, each written as raw SQL with `op.execute(...)`:
 
 **0001 enable extensions:** `CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pg_trgm;`
 
@@ -195,6 +195,13 @@ CREATE INDEX places_geom_idx ON places USING GIST (geom);
 CREATE INDEX places_name_trgm_idx ON places USING GIN (lower(name) gin_trgm_ops);
 ```
 
+**0004 crossing island**
+```sql
+ALTER TABLE nodes ADD COLUMN crossing_island BOOLEAN;  -- OSM crossing:island on the road point
+ALTER TABLE edges ADD COLUMN crossing_island BOOLEAN;  -- the same tag on the crossing way
+```
+Mappers use either place, so both are stored. NULL means not tagged, or not re-imported yet.
+
 Coordinate order warning: PostGIS, WKT and GeoJSON use **(lon, lat)**. Our Python `LatLon` and the
 API's `from=`/`to=` query strings use **(lat, lon)**. Convert only in the repositories and in
 `api/geojson.py`.
@@ -210,9 +217,9 @@ API's `from=`/`to=` query strings use **(lat, lon)**. Convert only in the reposi
 - `haversine(a: LatLon, b: LatLon) -> float` in meters, Earth radius `6_371_008.8`.
 
 ### 6.2 `graph.py`
-- `@dataclass(frozen=True) Node(id: int, pos: LatLon, kerb: str | None, tactile_paving: bool | None, barrier: str | None)`
-- `@dataclass(frozen=True) Edge(id, osm_way_id, source, target, coords: tuple[LatLon, ...], length_m, highway, footway, surface, incline, wheelchair, crossing, lit)`
-  with properties `is_steps` (`highway == "steps"`) and `is_crossing`
+- `@dataclass(frozen=True) Node(id: int, pos: LatLon, kerb: str | None, tactile_paving: bool | None, barrier: str | None, crossing_island: bool | None)`
+- `@dataclass(frozen=True) Edge(id, osm_way_id, source, target, coords: tuple[LatLon, ...], length_m, highway, footway, surface, incline, wheelchair, crossing, lit, crossing_island)`
+  plus the derived `crossing_curbs` (see §6.3), with properties `is_steps` (`highway == "steps"`) and `is_crossing`
   (`footway == "crossing"` or `crossing is not None`).
 - `@dataclass(frozen=True) Arc(edge: Edge, from_id: int, to_id: int)` with
   `coords()` returning the edge's shape in travel direction (reversed when going target → source).
@@ -237,19 +244,37 @@ Factors **multiply**. All factor constants sit at the top of the module.
 |---|---|---|---|
 | `highway=steps` | ×1.0 | blocked | "stairs" |
 | `wheelchair=no` | ×1.0 | blocked | "a path marked not wheelchair accessible" |
-| Crossing, a curb at either end is `raised` | ×1.0 | blocked | "a raised curb with no ramp" |
-| Crossing, both curbs unknown | ×1.0 | ×1.5 | "curb ramp unknown" |
-| Crossing, one passable curb and one unknown | ×1.0 | ×1.0 | "curb ramp unknown" (warning only) |
-| Crossing, both curbs passable | ×1.0 | ×1.0 | |
+| Crossing piece, a curb at either end is `raised` | ×1.0 | blocked | "a raised curb with no ramp" |
+| Whole crossing, no curb known to be passable | ×1.0 | ×1.5 | "curb ramp unknown" |
+| Whole crossing, some curbs known to be passable but not all | ×1.0 | ×1.0 | "curb ramp unknown" (warning only) |
+| Whole crossing, every curb known and passable | ×1.0 | ×1.0 | |
 | Unpaved surface (`gravel dirt grass sand unpaved fine_gravel ground earth mud pebblestone woodchips`) | ×1.2 | ×3.0 | "unpaved surface" |
 | Incline > 8% (absolute) | ×1.0 | blocked | "an incline steeper than 8%" |
 | Incline 5–8% inclusive | ×1.0 | ×2.0 | "steep incline (5–8%)" |
 | Road with no sidewalk (`highway` in `residential service unclassified tertiary secondary primary living_street`) | ×1.1 | ×1.3 | "no sidewalk mapped (walks along a road)" |
 
 For crossings, *passable* means `kerb` is `lowered`, `flush`, `no` or `rolled`. *Unknown* means the tag
-is missing or has any value other than those and `raised`. A raised curb blocks whatever the other
-side is. One unknown side adds a warning without raising the cost, so the crossing is `caution` on the
-map but routing doesn't avoid it. STANDARD never gets warnings.
+is missing or has any value other than those and `raised`. A raised curb blocks every piece that
+touches it, whatever the rest of the crossing is. A partly known crossing adds a warning without
+raising the cost, so it is `caution` on the map but routing doesn't avoid it. STANDARD never gets
+warnings.
+
+**Whole crossings (`crossings.py`).** The importer splits a crossing at its curbs and at the road, so
+one edge rarely touches both curbs. `mark_crossings(nodes, edges)` runs once when the graph is loaded
+and stores the verdict on every piece as `Edge.crossing_curbs` (a derived field, not a DB column).
+- Pieces belong to the same crossing if they meet and are parts of the same OSM way, or if they are
+  the only two crossing pieces at a point where no sidewalk or path joins.
+- Every curb counts as known and passable only if (1) no mapped curb is raised or of unknown height,
+  (2) there are two passable curbs per road crossed, not counting tags on the road node itself, and
+  at least two when no road is recorded, and (3) every piece touches a passable curb.
+- A traffic island has two curbs of its own. If `crossing_island` is true on any piece or node of a
+  crossing, it needs four passable curbs, so an unmapped island gives the warning without extra cost.
+  `no` or a missing tag changes nothing, and one `yes` outweighs a `no` on the other tag.
+- Exception: a crossing that ends on the island is only one half, and one of its two curbs is the
+  island's, so rule (2) applies unchanged. An end is on the island if a `footway=traffic_island` way
+  touches it, or if its paths total at most 30 m and lead to another crossing.
+- `assess` judges a crossing edge without a verdict by its own two ends. `/api/network` therefore
+  uses the graph's copy of each crossing edge.
 
 Incline parsing: `"6%"`, `"-10 %"`, `"5°"` (convert with `tan`). Values without a number
 (`up`, `down`, `yes`) are ignored.
@@ -336,10 +361,10 @@ way sharing a node with a sidewalk; forced split at a kerb node; duplicate conse
 degenerate way.
 
 **`import_network.py`:** a pure `build_rows(overpass_json)` (tested) builds node rows (vertices
-only) and edge rows (WKT `LINESTRING(lon lat, ...)`, tags, `lit` yes/no → bool). Then one
-transaction: `TRUNCATE edges, nodes RESTART IDENTITY CASCADE`, insert nodes, insert edges with
+only) and edge rows (WKT `LINESTRING(lon lat, ...)`, tags, `lit` yes/no → bool). Both kinds of row
+store `crossing:island` yes/no → bool. Then one transaction: `TRUNCATE edges, nodes RESTART IDENTITY CASCADE`, insert nodes, insert edges with
 `ST_GeomFromText(wkt, 4326)` and `ST_Length(geom::geography)`. Print node count, edge count and km.
-If the tables don't exist, exit with a message telling the user to run `alembic upgrade head`.
+If the tables or columns don't exist, exit with a message telling the user to run `alembic upgrade head`.
 
 **`import_places.py`:** a pure `build_place_rows` (tested); truncate and insert places; apply
 `aliases.json` (`[{"name": ..., "aliases": [...]}]`), printing a warning for every alias entry that
@@ -360,13 +385,13 @@ Grainger Hall → Grainger. Names must be checked against real OSM data after th
   `ORDER BY geom <-> ST_SetSRID(ST_MakePoint(lon, lat), 4326) LIMIT k`.
 - `edges_in_bbox(min_lon, min_lat, max_lon, max_lat, limit)`:
   `WHERE geom && ST_MakeEnvelope(..., 4326)`.
-- `load_graph(pool) -> Graph`. Log node and edge counts. An empty DB gives an empty graph and a
+- `load_graph(pool) -> Graph`. Mark whole crossings (§6.3) before building. Log node and edge counts. An empty DB gives an empty graph and a
   warning, not a crash.
 
 ### 8.2 Places (`app/places/`)
 - Repository: `find_by_id`, `find_exact(text)` (name or any alias, case-insensitive),
   `search(text, limit)` (`ILIKE`, escaping `%`, `_` and `\`, shorter names first),
-  `fuzzy(text, limit)` (`similarity()` ≥ 0.35 over name and aliases, best first).
+  `fuzzy(text, limit)` (`similarity()` ≥ 0.40 over name and aliases, best first).
 - `PlaceResolver.resolve(text) -> Found(place) | Ambiguous(options≤5) | NotFound(text)`.
   Normalize first: lowercase, trim, collapse spaces, strip trailing punctuation, drop a leading
   "the ". Try exact → substring → fuzzy, stopping at the first that returns anything. One result is
@@ -427,9 +452,12 @@ second LLM call: the frontend calls `/api/route?fromPlace=&toPlace=` directly.
 - `anthropic_client.py`: one tool, `find_accessible_route(from_place: str, to_place: str, profile: "standard"|"wheelchair")`,
   with `tool_choice` auto. A text-only reply means "not a route request" → `None`. Timeout of 15 s.
   The API key comes from `LLM_API_KEY`; a missing key raises `LlmError` without a network call.
-  System prompt rules: call the tool only for route or direction requests; copy place names as
-  written, fixing obvious typos and dropping a leading "the"; **never choose between similarly named
-  places** (pass "union", not "Memorial Union"); profile is wheelchair if the user mentions a
+  System prompt rules: call the tool only for route or direction requests; correct
+  the spelling of misspelled words in place names, but otherwise keep the user's name (nicknames and
+  abbreviations included), dropping a leading "the"; **never choose between similarly named
+  places** (pass "union", not "Memorial Union") or complete a name. The tool and parameter
+  descriptions repeat the spelling rule and must agree with the prompt, and no example may be copied
+  from the eval questions. Profile is wheelchair if the user mentions a
   wheelchair, accessibility, stroller, walker, mobility scooter, crutches, avoiding stairs or
   step-free; otherwise standard.
 - `ask_service.py`: text (blank or > 500 chars → error, no LLM call) → `parse` (any exception →

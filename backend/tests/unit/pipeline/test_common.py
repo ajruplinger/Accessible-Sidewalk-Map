@@ -108,6 +108,7 @@ def test_download_reports_network_failure(monkeypatch: pytest.MonkeyPatch) -> No
     ("database_error", "message"),
     [
         (psycopg.errors.UndefinedTable("nodes"), "alembic upgrade head"),
+        (psycopg.errors.UndefinedColumn("crossing_island"), "alembic upgrade head"),
         (psycopg.OperationalError("connection refused"), "docker compose up -d"),
     ],
 )

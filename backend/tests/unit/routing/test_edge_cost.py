@@ -1,5 +1,6 @@
 """Accessibility rule tests: one per row of the PLAN.md §6.3 table, plus their interactions."""
 
+from dataclasses import replace
 from itertools import product
 
 import pytest
@@ -15,7 +16,7 @@ from app.routing.edge_cost import (
     parse_incline_percent,
 )
 from app.routing.geo import LatLon
-from app.routing.graph import Edge, Node
+from app.routing.graph import CrossingCurbs, Edge, Node
 
 STANDARD = Profile.STANDARD
 WHEELCHAIR = Profile.WHEELCHAIR
@@ -116,6 +117,18 @@ def test_crossing_with_one_unknown_curb(passable: str, unknown: str | None) -> N
     assert_caution(assess_edge(edge, WHEELCHAIR, unknown, passable), 1.0, "curb ramp unknown")
 
 
+def test_unjudged_crossing_with_an_island_is_never_fully_known() -> None:
+    """Two ends can't account for an island's curbs, on either of the two places for the tag."""
+    edge = make_edge(footway="crossing")
+    tagged = replace(edge, crossing_island=True)
+    assert_caution(assess_edge(tagged, WHEELCHAIR, "lowered", "flush"), 1.0, "curb ramp unknown")
+    a = Node(1, LatLon(43.0, -89.0), kerb="lowered")
+    b = Node(2, LatLon(43.0, -89.1), kerb="lowered", crossing_island=True)
+    assert_caution(assess(edge, a, b, WHEELCHAIR), 1.0, "curb ramp unknown")
+    assert_caution(assess(edge, b, a, WHEELCHAIR), 1.0, "curb ramp unknown")
+    assert_caution(assess_edge(tagged, WHEELCHAIR), 1.5, "curb ramp unknown")  # no curb known
+
+
 @pytest.mark.parametrize("surface", sorted(UNPAVED_SURFACES))
 def test_unpaved_surface(surface: str) -> None:
     """Loose surfaces are mildly discouraged for walkers and heavily for wheelchairs."""
@@ -146,6 +159,28 @@ def test_road_with_no_sidewalk(highway: str) -> None:
     edge = make_edge(highway=highway)
     assert_caution(assess_edge(edge, STANDARD), 1.1)
     assert_caution(assess_edge(edge, WHEELCHAIR), 1.3, "no sidewalk mapped (walks along a road)")
+
+
+# --- Verdicts on the whole crossing (see test_crossings.py for how they are reached) ---
+
+
+def test_whole_crossing_verdict_replaces_the_pieces_own_ends() -> None:
+    """A piece ending mid-road is judged by its crossing, not by the node without a curb."""
+    piece = make_edge(footway="crossing")
+    clear = replace(piece, crossing_curbs=CrossingCurbs.ALL_PASSABLE)
+    partly = replace(piece, crossing_curbs=CrossingCurbs.SOME_PASSABLE)
+    unknown = replace(piece, crossing_curbs=CrossingCurbs.NONE_PASSABLE)
+    assert_free(assess_edge(clear, WHEELCHAIR, "lowered", None))
+    assert_caution(assess_edge(partly, WHEELCHAIR), 1.0, "curb ramp unknown")
+    assert_caution(assess_edge(unknown, WHEELCHAIR), 1.5, "curb ramp unknown")
+
+
+@pytest.mark.parametrize("curbs", [None, *CrossingCurbs])
+def test_raised_curb_blocks_whatever_the_verdict_says(curbs: CrossingCurbs | None) -> None:
+    """Even a wrong whole-crossing verdict can't unblock a piece that touches a raised curb."""
+    edge = replace(make_edge(footway="crossing"), crossing_curbs=curbs)
+    assert_blocked(assess_edge(edge, WHEELCHAIR, "raised", "lowered"), "a raised curb with no ramp")
+    assert_blocked(assess_edge(edge, WHEELCHAIR, None, "raised"), "a raised curb with no ramp")
 
 
 # --- Cases near the edges of the rules ---
@@ -245,6 +280,9 @@ def test_every_factor_is_at_least_one() -> None:
     ]
     for edge, kerb, profile in product(edges, [None, "raised", "lowered"], Profile):
         assert assess_edge(edge, profile, kerb).factor >= 1.0
+    for curbs, kerb, profile in product(CrossingCurbs, [None, "raised", "lowered"], Profile):
+        crossing = replace(make_edge(footway="crossing"), crossing_curbs=curbs)
+        assert assess_edge(crossing, profile, kerb).factor >= 1.0
 
 
 def test_cost_is_weighted_length_or_none() -> None:

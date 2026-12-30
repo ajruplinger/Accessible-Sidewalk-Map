@@ -3,6 +3,7 @@
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from app.routing.geo import LatLon
 
@@ -16,6 +17,16 @@ class Node:
     kerb: str | None = None
     tactile_paving: bool | None = None
     barrier: str | None = None
+    # OSM's crossing:island: whether the crossing over this road point has a traffic island.
+    crossing_island: bool | None = None
+
+
+class CrossingCurbs(Enum):
+    """What is known about the curbs of a whole crossing, which may span several edges."""
+
+    ALL_PASSABLE = auto()
+    SOME_PASSABLE = auto()  # at least one curb is known to be passable, but not all of them
+    NONE_PASSABLE = auto()  # no curb is known to be passable: usually there is no data at all
 
 
 @dataclass(frozen=True)
@@ -35,6 +46,10 @@ class Edge:
     wheelchair: str | None = None
     crossing: str | None = None
     lit: bool | None = None
+    # The same tag on the crossing itself. Mappers use either place, so check both.
+    crossing_island: bool | None = None
+    # Not from the database: `crossings.mark_crossings` works it out when the graph is loaded.
+    crossing_curbs: CrossingCurbs | None = None
 
     @property
     def is_steps(self) -> bool:

@@ -54,6 +54,13 @@ function fakeApi(path: string): Response {
       });
     case "/api/network":
       return reply({ type: "FeatureCollection", features: [] });
+    case "/api/ask":
+      // As if the user had asked for a wheelchair route from College Library to "the hall".
+      return reply({
+        type: "clarify", question: "Which hall?", options: places,
+        questions: [{ field: "to", question: "Which hall?", options: places }],
+        from: places[0], to: null, profile: "wheelchair",
+      });
     default:
       return reply({ error: "Not found" }, 404);
   }
@@ -100,6 +107,19 @@ describe("App", () => {
     await user.click(await screen.findByRole("option", { name: "Bascom Hall" }));
     expect(await screen.findByRole("heading", { name: "Walking route" })).toBeInTheDocument();
     expect(requests("route")).toEqual(["/api/route?fromPlace=1&toPlace=4&profile=standard"]);
+  });
+
+  it("plans an asked trip after one clarification, with one ask and one route request", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByRole("textbox", { name: "Ask for a route" }), "wheelchair route{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Bascom Hall" }));
+    expect(await screen.findByRole("heading", { name: "Wheelchair route" })).toBeInTheDocument();
+    expect(requests("ask")).toHaveLength(1);
+    expect(requests("route")).toEqual(["/api/route?fromPlace=1&toPlace=4&profile=wheelchair"]);
+    expect(screen.getByRole("combobox", { name: "Start (A)" })).toHaveValue("Helen C. White Hall");
+    expect(screen.getByRole("combobox", { name: "End (B)" })).toHaveValue("Bascom Hall");
+    expect(screen.getByRole("radio", { name: "Wheelchair" })).toBeChecked();
   });
 
   it("starts a new trip on the third click", async () => {
