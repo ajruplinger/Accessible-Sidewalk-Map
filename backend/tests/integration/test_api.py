@@ -5,6 +5,8 @@ Only tests marked `integration` need Docker. Node numbers refer to the drawing i
 
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import psycopg
@@ -16,6 +18,8 @@ import app.main as main
 from app.api.geojson import network_collection
 from app.api.network import parse_bbox
 from app.config import Settings
+from app.routing.astar import route as find_route
+from app.routing.crossings import mark_crossings
 from app.routing.edge_cost import Profile
 from app.routing.geo import LatLon
 from app.routing.graph import Edge, Graph, Node
@@ -436,3 +440,83 @@ def test_network_collection_skips_edges_the_graph_does_not_know() -> None:
     graph = Graph.build(NODES[:2], EDGES[:1])
     features = network_collection(EDGES[:2], graph, Profile.STANDARD).features
     assert [feature.properties.id for feature in features] == [1]
+
+
+def split_crossing(far_kerb: str | None) -> tuple[list[Node], list[Edge]]:
+    """Build one crossing the way the importer does: curb, road, curb, cut in two at the road."""
+    nodes = [
+        Node(1, LatLon(43.0700, -89.4), kerb="lowered"),
+        Node(2, LatLon(43.0701, -89.4)),
+        Node(3, LatLon(43.0702, -89.4), kerb=far_kerb),
+    ]
+    edges = [
+        Edge(i, 7, a.id, b.id, (a.pos, b.pos), 11.2, highway="footway", footway="crossing")
+        for i, (a, b) in enumerate(pairwise(nodes), start=1)
+    ]
+    return nodes, edges
+
+
+def test_map_judges_whole_crossings_like_routes_do() -> None:
+    """The map gets its edges from the database, which can't see past each edge's own ends."""
+    nodes, edges = split_crossing("lowered")
+    graph = Graph.build(nodes, mark_crossings(nodes, edges))
+    features = network_collection(edges, graph, Profile.WHEELCHAIR).features
+    assert [(f.properties.status, f.properties.notes) for f in features] == [("ok", [])] * 2
+    result = find_route(graph, 1, 3, Profile.WHEELCHAIR)
+    assert result is not None
+    assert result.warnings == ()
+
+
+def test_map_still_blocks_a_raised_curb() -> None:
+    """Only the piece at the raised curb is blocked; the other one says something is unknown."""
+    nodes, edges = split_crossing("raised")
+    graph = Graph.build(nodes, mark_crossings(nodes, edges))
+    features = network_collection(edges, graph, Profile.WHEELCHAIR).features
+    assert [(f.properties.status, f.properties.notes) for f in features] == [
+        ("caution", ["curb ramp unknown"]),
+        ("blocked", ["a raised curb with no ramp"]),
+    ]
+    assert find_route(graph, 1, 3, Profile.WHEELCHAIR) is None
+
+
+def test_map_ignores_a_graph_edge_whose_id_was_reused() -> None:
+    """After a re-import, the same id can be a different edge, whose verdict must not be shown."""
+    nodes, edges = split_crossing("lowered")
+    graph = Graph.build(nodes, mark_crossings(nodes, edges))
+    reimported = replace(edges[0], osm_way_id=8)
+    unknown_id = replace(edges[1], id=99)
+    features = network_collection([reimported, unknown_id], graph, Profile.WHEELCHAIR).features
+    assert [f.properties.notes for f in features] == [["curb ramp unknown"]] * 2
+
+
+@pytest.mark.integration
+def test_map_and_route_agree_on_a_crossing_from_the_database(postgis_database: str) -> None:
+    """The edges the map reads really do match the copies the graph loaded at startup."""
+    # A crossing far from the drawn network, committed so the app can see it.
+    with psycopg.connect(postgis_database) as connection:
+        connection.execute(
+            """INSERT INTO nodes (id, geom, kerb) VALUES
+               (801, ST_SetSRID(ST_MakePoint(-89.3801234, 43.0800123), 4326), 'lowered'),
+               (802, ST_SetSRID(ST_MakePoint(-89.3801567, 43.0800789), 4326), NULL),
+               (803, ST_SetSRID(ST_MakePoint(-89.3801891, 43.0801457), 4326), 'flush')"""
+        )
+        connection.execute(
+            """INSERT INTO edges (id, osm_way_id, source, target, geom, length_m, highway, footway)
+               SELECT a.id, 700, a.id, b.id, ST_MakeLine(a.geom, b.geom),
+                      ST_Length(ST_MakeLine(a.geom, b.geom)::geography), 'footway', 'crossing'
+               FROM nodes a JOIN nodes b ON b.id = a.id + 1 WHERE a.id IN (801, 802)"""
+        )
+    try:
+        app = main.create_app(Settings(database_url=postgis_database))
+        with TestClient(app) as client:
+            box = {"bbox": "-89.381,43.079,-89.379,43.081", "profile": "wheelchair"}
+            features = client.get("/api/network", params=box).json()["features"]
+            # Not /api/route: its snapping would skip this small fragment for the main network.
+            route = find_route(app.state.graph, 801, 803, Profile.WHEELCHAIR)
+    finally:
+        with psycopg.connect(postgis_database) as connection:
+            connection.execute("DELETE FROM edges WHERE osm_way_id = 700")
+            connection.execute("DELETE FROM nodes WHERE id BETWEEN 801 AND 803")
+    assert [f["properties"]["status"] for f in features] == ["ok", "ok"]
+    assert route is not None
+    assert route.warnings == ()

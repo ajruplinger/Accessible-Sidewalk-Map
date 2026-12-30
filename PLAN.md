@@ -110,7 +110,7 @@ Accessible-Sidewalk-Map/
 │   │   ├── main.py                # create_app(), lifespan, router registration, static files
 │   │   ├── config.py              # Settings (pydantic-settings)
 │   │   ├── db.py                  # connection pool
-│   │   ├── routing/               # PURE: geo.py, graph.py, edge_cost.py, astar.py
+│   │   ├── routing/               # PURE: geo.py, graph.py, edge_cost.py, crossings.py, astar.py
 │   │   ├── network/               # repository.py (SQL), loader.py (DB → Graph)
 │   │   ├── places/                # repository.py, resolver.py
 │   │   ├── services/route_service.py   # snap, route, explain failures
@@ -212,7 +212,7 @@ API's `from=`/`to=` query strings use **(lat, lon)**. Convert only in the reposi
 ### 6.2 `graph.py`
 - `@dataclass(frozen=True) Node(id: int, pos: LatLon, kerb: str | None, tactile_paving: bool | None, barrier: str | None)`
 - `@dataclass(frozen=True) Edge(id, osm_way_id, source, target, coords: tuple[LatLon, ...], length_m, highway, footway, surface, incline, wheelchair, crossing, lit)`
-  with properties `is_steps` (`highway == "steps"`) and `is_crossing`
+  plus the derived `crossing_curbs` (see §6.3), with properties `is_steps` (`highway == "steps"`) and `is_crossing`
   (`footway == "crossing"` or `crossing is not None`).
 - `@dataclass(frozen=True) Arc(edge: Edge, from_id: int, to_id: int)` with
   `coords()` returning the edge's shape in travel direction (reversed when going target → source).
@@ -237,19 +237,31 @@ Factors **multiply**. All factor constants sit at the top of the module.
 |---|---|---|---|
 | `highway=steps` | ×1.0 | blocked | "stairs" |
 | `wheelchair=no` | ×1.0 | blocked | "a path marked not wheelchair accessible" |
-| Crossing, a curb at either end is `raised` | ×1.0 | blocked | "a raised curb with no ramp" |
-| Crossing, both curbs unknown | ×1.0 | ×1.5 | "curb ramp unknown" |
-| Crossing, one passable curb and one unknown | ×1.0 | ×1.0 | "curb ramp unknown" (warning only) |
-| Crossing, both curbs passable | ×1.0 | ×1.0 | |
+| Crossing piece, a curb at either end is `raised` | ×1.0 | blocked | "a raised curb with no ramp" |
+| Whole crossing, no curb known to be passable | ×1.0 | ×1.5 | "curb ramp unknown" |
+| Whole crossing, some curbs known to be passable but not all | ×1.0 | ×1.0 | "curb ramp unknown" (warning only) |
+| Whole crossing, every curb known and passable | ×1.0 | ×1.0 | |
 | Unpaved surface (`gravel dirt grass sand unpaved fine_gravel ground earth mud pebblestone woodchips`) | ×1.2 | ×3.0 | "unpaved surface" |
 | Incline > 8% (absolute) | ×1.0 | blocked | "an incline steeper than 8%" |
 | Incline 5–8% inclusive | ×1.0 | ×2.0 | "steep incline (5–8%)" |
 | Road with no sidewalk (`highway` in `residential service unclassified tertiary secondary primary living_street`) | ×1.1 | ×1.3 | "no sidewalk mapped (walks along a road)" |
 
 For crossings, *passable* means `kerb` is `lowered`, `flush`, `no` or `rolled`. *Unknown* means the tag
-is missing or has any value other than those and `raised`. A raised curb blocks whatever the other
-side is. One unknown side adds a warning without raising the cost, so the crossing is `caution` on the
-map but routing doesn't avoid it. STANDARD never gets warnings.
+is missing or has any value other than those and `raised`. A raised curb blocks every piece that
+touches it, whatever the rest of the crossing is. A partly known crossing adds a warning without
+raising the cost, so it is `caution` on the map but routing doesn't avoid it. STANDARD never gets
+warnings.
+
+**Whole crossings (`crossings.py`).** The importer splits a crossing at its curbs and at the road, so
+one edge rarely touches both curbs. `mark_crossings(nodes, edges)` runs once when the graph is loaded
+and stores the verdict on every piece as `Edge.crossing_curbs` (a derived field, not a DB column).
+- Pieces belong to the same crossing if they meet and are parts of the same OSM way, or if they are
+  the only two crossing pieces at a point where no sidewalk or path joins.
+- Every curb counts as known and passable only if (1) no mapped curb is raised or of unknown height,
+  (2) there are two passable curbs per road crossed, not counting tags on the road node itself, and
+  at least two when no road is recorded, and (3) every piece touches a passable curb.
+- `assess` judges a crossing edge without a verdict by its own two ends. `/api/network` therefore
+  uses the graph's copy of each crossing edge.
 
 Incline parsing: `"6%"`, `"-10 %"`, `"5°"` (convert with `tan`). Values without a number
 (`up`, `down`, `yes`) are ignored.
@@ -360,7 +372,7 @@ Grainger Hall → Grainger. Names must be checked against real OSM data after th
   `ORDER BY geom <-> ST_SetSRID(ST_MakePoint(lon, lat), 4326) LIMIT k`.
 - `edges_in_bbox(min_lon, min_lat, max_lon, max_lat, limit)`:
   `WHERE geom && ST_MakeEnvelope(..., 4326)`.
-- `load_graph(pool) -> Graph`. Log node and edge counts. An empty DB gives an empty graph and a
+- `load_graph(pool) -> Graph`. Mark whole crossings (§6.3) before building. Log node and edge counts. An empty DB gives an empty graph and a
   warning, not a crash.
 
 ### 8.2 Places (`app/places/`)
