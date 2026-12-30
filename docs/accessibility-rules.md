@@ -2,8 +2,10 @@
 
 This explains every routing rule in
 [`backend/app/routing/edge_cost.py`](../backend/app/routing/edge_cost.py): what it does, why, and
-where it can be wrong. The tests are in
-[`test_edge_cost.py`](../backend/tests/unit/routing/test_edge_cost.py).
+where it can be wrong. Curbs are judged per whole crossing by
+[`crossings.py`](../backend/app/routing/crossings.py). The tests are in
+[`test_edge_cost.py`](../backend/tests/unit/routing/test_edge_cost.py) and
+[`test_crossings.py`](../backend/tests/unit/routing/test_crossings.py).
 
 **The rules only know what OpenStreetMap says.** A missing tag usually means "assume it is fine",
 so a route with no warnings is not a promise that the way is accessible.
@@ -50,9 +52,10 @@ On the network layer these edges show as `caution` with no note explaining why.
 |---|---|---|
 | Stairs | blocked | "stairs" |
 | Tagged `wheelchair=no` | blocked | "a path marked not wheelchair accessible" |
-| Crossing with a raised curb | blocked | "a raised curb with no ramp" |
-| Crossing, both curbs unknown | ×1.5 | "curb ramp unknown" |
-| Crossing, one curb passable and one unknown | no penalty | "curb ramp unknown" |
+| Crossing piece that touches a raised curb | blocked | "a raised curb with no ramp" |
+| Whole crossing with no curb known to be passable | ×1.5 | "curb ramp unknown" |
+| Whole crossing with some curbs known passable, but not all | no penalty | "curb ramp unknown" |
+| Whole crossing with every curb known and passable | no penalty | none |
 | Unpaved surface | ×3.0 | "unpaved surface" |
 | Incline over 8% | blocked | "an incline steeper than 8%" |
 | Incline 5% to 8% | ×2.0 | "steep incline (5–8%)" |
@@ -84,33 +87,70 @@ On the network layer these edges show as `caution` with no note explaining why.
 ### Curbs at crossings
 
 Curb rules apply only to **crossings** (`footway=crossing`, or any `crossing` tag), where a
-pedestrian actually has to get down to the street and back up. The router looks at the `kerb` tag
-on the two points at the ends of the edge.
+pedestrian actually has to get down to the street and back up.
 
-| `kerb` value | Treated as |
+| `kerb` value on a point | Treated as |
 |---|---|
 | `raised` | impassable |
 | `lowered`, `flush`, `no`, `rolled` | passable |
 | missing, `yes`, or anything else | unknown |
 
-- **A raised curb blocks**, whatever is on the other side. There is no ramp to use.
-- **Both unknown: ×1.5 and a warning.** Blocking would cut off much of the city, since most curbs
-  are not tagged. A mild penalty prefers a crossing that is known to be better.
-- **One passable, one unknown: warning only.** A ramp on one side suggests the crossing was built
-  with ramps, but it is not proof, so the warning stays.
+#### A crossing is judged as a whole
+
+The import cuts a crossing wherever a road meets it or a curb is mapped, so one edge rarely
+touches both curbs:
+
+```
+curb ---- road ---- curb        two edges, and each touches only one curb
+```
+
+When the server loads the graph, `mark_crossings` puts the pieces back together, looks at all
+their curbs, and records one verdict on every piece. Edges belong to the same crossing when they
+meet and either:
+
+- come from the same OpenStreetMap way, or
+- are the only two crossing pieces at that point, and no sidewalk or path joins there.
+
+A crossing counts as **every curb passable** only if all of these hold:
+
+1. No mapped curb on it is raised or of unknown height.
+2. It has two passable curbs for each road point it crosses (four on a road drawn as two
+   carriageways), and at least two when no road is recorded. A `kerb` tag on the road point itself
+   does not count.
+3. Every piece touches a passable curb, so the known curbs can't all be on one side.
+
+If that fails but at least one curb is known passable, the crossing is **partly known**: a warning
+and no penalty. If no curb is known passable, it costs ×1.5 and warns. Blocking unknown crossings
+would cut off much of the city, so a mild penalty only prefers a better-known one.
+
+A **raised curb blocks** every piece that touches it, whatever the rest of the crossing looks
+like, so no route can pass over it.
+
+#### Middle islands
+
+A traffic island in the middle of a road has two curbs of its own. When OpenStreetMap says a
+crossing has one (`crossing:island=yes`, on the crossing way or on its road point), the crossing
+needs **four** passable curbs: two outer ones and two on the island. An island nobody has mapped
+curbs for therefore still gives the warning, without extra cost. A single `yes` is enough, even if
+the other tag says `no`.
+
+Some mappers draw the crossing as two halves with a path across the island. Each half then needs
+only its own two curbs. A half is recognized by a `footway=traffic_island` way at one end, or by
+paths there that total at most 30 m and lead to another crossing.
 
 **Limits**
-- **The unknown-curb warning appears far more often than the data justifies.** The import cuts ways
-  at every curb point and every `highway=crossing` point. A crossing with a lowered curb on each
-  side therefore becomes several edges, and most of them have a curb at only one end. The other
-  end is a plain point with no `kerb` tag, so the edge warns. In one import on 2026-12-30, 631 of
-  the 639 crossing ways that had at least two passable curb points (and no raised one) still
-  showed the warning. So "curb ramp unknown" often does not mean the ramps are unmapped.
-- In the same import, only 18 of 3,126 crossing edges had both ends known passable, 1,488 had one
-  unknown end, 1,602 had both unknown and 18 were blocked by a raised curb.
-- The ×1.5 is weak on a short edge: on 10 m it adds only 5 m, so a route seldom detours for it.
+- "Curb ramp unknown" means **at least one** curb of the crossing is not known to be passable. It
+  does not mean there is no ramp. It is common: in one import on 2026-12-30, of 3,126 crossing
+  edges, 1,199 had every curb passable, 511 were partly known, 1,398 had no passable curb recorded
+  and 18 touched a raised curb.
+- An island that is not tagged is invisible: two passable outer curbs can then read as fully known.
+- Grouping pieces and spotting islands are rules of thumb. An unusually drawn crossing can be
+  grouped wrongly. The 30 m limit was chosen from Madison's data.
+- The ×1.5 is weak on a short crossing: on 10 m it adds only 5 m, so a route seldom detours.
 - A raised curb that is not on a crossing edge is ignored.
 - `rolled` curbs count as passable, although some wheelchair users cannot manage them.
+- Island tags arrive with an import. Data imported before this rule needs `alembic upgrade head`
+  and a new network import.
 
 ### Unpaved surface
 
@@ -166,8 +206,9 @@ on a sidewalk that nobody has mapped.
 
 ## What is not considered at all
 
-- **Barriers.** Gates, bollards and similar points are stored in the database but no rule reads
-  them, so a route can pass through a closed gate.
+- **Barriers.** Gates, bollards and similar points are stored, but none of them blocks or
+  penalizes a route, so a route can pass through a closed gate. The one use is that
+  `barrier=kerb` marks a curb of unknown height at a crossing.
 - Path width, surface smoothness, tactile paving, lighting and traffic signals.
 - Snow, ice, construction and other temporary conditions.
 - Building entrances. A route to a building ends at the network point nearest its center.

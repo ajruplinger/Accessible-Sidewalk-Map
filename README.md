@@ -8,9 +8,9 @@ stroller routing is unreliable. In wheelchair mode this app avoids mapped stairs
 slopes over 8%, penalizes unpaved and unmapped-sidewalk stretches, and warns where the data does
 not say whether there is a curb ramp.
 
-> **Screenshot:** _placeholder, to be added._
->
-> **Live demo:** _placeholder, not deployed yet._
+> **Live demo:** _PLACEHOLDER: link to be added. The site is not live yet._
+
+![The app showing a wheelchair route from Helen C. White Hall (College Library) to the Wisconsin State Capitol, drawn in blue on a map of campus and downtown Madison. The side panel shows the Ask box, start and end fields, the Wheelchair profile, about 26 minutes, 1.6 km, and the warning "Curb ramp unknown".](docs/screenshot.png)
 
 ## What it does
 
@@ -20,8 +20,6 @@ not say whether there is a curb ramp.
 - **Ask box:** type "wheelchair route from College Library to the Capitol". An LLM only picks out
   the places and profile; ordinary code plans the route. It asks which one you meant when a name
   is ambiguous ("the Union").
-
-> The Ask box follows the design in [PLAN.md](PLAN.md) §9–§11.
 
 ## How it works
 
@@ -34,14 +32,15 @@ flowchart LR
 ```
 
 The routing core is plain Python with no web or database code. Each sidewalk piece costs its
-length times a penalty, or is blocked, and A* finds the cheapest path.
+length times a penalty, or is blocked, and A* finds the cheapest path. Curbs are judged for a whole
+road crossing, including any middle island.
 
 - [Architecture](docs/architecture.md)
 - [Accessibility rules and their limits](docs/accessibility-rules.md)
 - [Decision records](docs/decisions/)
 
 **Stack:** Python 3.12, FastAPI, PostgreSQL 16 with PostGIS, React and TypeScript (Vite), ArcGIS
-Maps SDK for JavaScript, Docker, GitHub Actions, AWS EC2.
+Maps SDK for JavaScript, Anthropic API, Docker, GitHub Actions.
 
 ## Results
 
@@ -49,7 +48,26 @@ Maps SDK for JavaScript, Docker, GitHub Actions, AWS EC2.
 |---|---|
 | Network (local import, 2026-12-30) | 17,589 nodes, 29,626 edges, 558.2 km |
 | Searchable places | 734 |
-| Ask box eval accuracy | _placeholder, eval not run yet_ |
+| Ask box eval accuracy (latest run) | 60 of 61 (98.4%) |
+
+### Ask box eval
+
+61 questions, `claude-haiku-5-5`, 2026-12-30. The full log is in
+[`eval/history.csv`](eval/history.csv).
+
+| Run | What changed | Correct | Typo questions |
+|---|---|---|---|
+| 1 | baseline | 53 of 61 (86.9%) | 2 of 10 |
+| 2 | fuzzy search threshold raised to 0.40 | 55 of 61 (90.2%) | 4 of 10 |
+| 3 | consistent spelling instructions to the model | 60 of 61 (98.4%) | 9 of 10 |
+
+In the latest run, every direct (11), nickname (10), profile (11), ambiguous (9) and nonsense (10)
+question was answered as expected. The one miss was "how to walk from computer science building to
+steenbok library": the app asked which place "computer science building" meant instead of
+planning the route.
+
+These are single runs of a small set that was also used to find and fix the problems, so 98.4% is
+not a held-out test score, and results can vary between runs.
 
 ## Run it locally
 
@@ -142,6 +160,10 @@ transaction, so a failed run keeps what you had. Nicknames are in
 [`backend/pipeline/aliases.json`](backend/pipeline/aliases.json), and the import warns about any
 entry that matches no place.
 
+If you update the code and the database already exists, run `alembic upgrade head` and import the
+network again, so new columns (such as the crossing island tag) are filled in. Then restart the
+server.
+
 ## Tests
 
 Backend, from `backend/`:
@@ -165,28 +187,29 @@ npm test
 npm run build
 ```
 
-To evaluate the Ask box against a running server, from the repo root (needs an API key; see
-[PLAN.md](PLAN.md) §10):
+To evaluate the Ask box, start the server with an API key, then from the repo root run:
 
 ```bash
-python eval/run_eval.py
+python eval/run_eval.py --note "what changed"
 ```
+
+It makes real, paid API calls, takes about 7 minutes because of the rate limit, and adds a line to
+`eval/history.csv`. Add `--base-url` if the server is not on `http://localhost:8000`.
 
 GitHub Actions runs the backend and frontend checks on every push and pull request.
 
 ## Deployment
 
-One EC2 instance runs the database, the app and a Caddy HTTPS proxy with Docker Compose. Merging
-to `main` deploys once CI passes and the server's secrets are set. See
-[infra/README.md](infra/README.md).
+> _PLACEHOLDER: hosting details to be added. The site is not live yet._
 
 ## Limitations
 
 - **Routes are only as good as OpenStreetMap.** Don't rely on a route without checking it.
 - **No elevation data.** Slopes count only where a path has a numeric `incline` tag, which is
   rare. Ratios such as `1:12` and words such as `up` are ignored.
-- **Most curbs are untagged**, and "curb ramp unknown" also appears on many crossings whose ramps
-  *are* mapped, because of how the import splits crossings.
+- **Many curbs are untagged**, so "curb ramp unknown" is common. It means at least one curb of the
+  crossing is not recorded, not that there is no ramp.
+- A traffic island is only known if OpenStreetMap tags it.
 - A street is flagged "no sidewalk mapped" from its road type alone.
 - Gates and bollards are stored but ignored. Width, surface smoothness, snow and construction are
   not considered.
@@ -200,7 +223,7 @@ Details are in [the accessibility rules](docs/accessibility-rules.md).
 
 | Phase | What it does | Status |
 |---|---|---|
-| **1. Platform** | OpenStreetMap data in PostGIS, accessible A* routing behind FastAPI, a React map, an Ask box, deployed on AWS | in progress |
+| **1. Platform** | OpenStreetMap data in PostGIS, accessible A* routing behind FastAPI, a React map, an Ask box, public deployment | in progress |
 | **2. Overhead imagery** | Detect sidewalks and crosswalks in NAIP aerial imagery to find what OpenStreetMap is missing | planned |
 | **3. Street imagery** | Detect curb ramps in Mapillary photos and feed them into routing | planned |
 

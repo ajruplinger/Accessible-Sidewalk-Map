@@ -31,14 +31,16 @@ Four rules shape the code:
 
 | Folder | Job | Knows about |
 |---|---|---|
-| [`backend/app/routing/`](../backend/app/routing/) | Coordinates, graph, cost rules, A* | nothing else |
+| [`backend/app/routing/`](../backend/app/routing/) | Coordinates, graph, cost rules, whole-crossing curbs, A* | nothing else |
 | [`backend/app/network/`](../backend/app/network/) | SQL for nodes and edges; builds the graph | database, routing types |
 | [`backend/app/places/`](../backend/app/places/) | SQL for places; turns typed text into a place | database |
 | [`backend/app/services/`](../backend/app/services/) | Plans a route: snap, search, explain failures | routing, network |
+| [`backend/app/ai/`](../backend/app/ai/) | The Ask box: LLM client, service, rate limit | places, services |
 | [`backend/app/api/`](../backend/app/api/) | HTTP endpoints, request and response models, GeoJSON | everything above |
 | [`backend/pipeline/`](../backend/pipeline/) | Command-line import from OpenStreetMap | database |
 | [`backend/migrations/`](../backend/migrations/) | Database schema (Alembic, raw SQL) | database |
 | [`frontend/src/`](../frontend/src/) | The web page | the HTTP API only |
+| [`eval/`](../eval/) | Measures the Ask box's accuracy | the HTTP API only |
 
 [`backend/app/main.py`](../backend/app/main.py) wires these together. SQL is written by hand with
 psycopg, and values are always passed as parameters.
@@ -62,6 +64,7 @@ downtown Madison.
 - An OpenStreetMap *way* is one drawn line that may run through many intersections.
   [`split_ways`](../backend/pipeline/split_ways.py) cuts it wherever ways share a point, and also
   at curbs, barriers and crossing points so their tags are kept. Each piece is one **edge**.
+- `crossing:island` is kept from both crossing ways and road points.
 - Only the ends of edges become **nodes**. The points in between are kept in the edge's shape.
 - PostGIS computes each edge's length in meters (`ST_Length(geom::geography)`).
 
@@ -86,6 +89,7 @@ erDiagram
         text kerb
         boolean tactile_paving
         text barrier
+        boolean crossing_island
     }
     edges {
         bigserial id
@@ -95,6 +99,7 @@ erDiagram
         geometry geom "LineString"
         float length_m
         text highway_and_other_tags
+        boolean crossing_island
     }
     places {
         serial id
@@ -121,10 +126,13 @@ the repositories, the importers and `api/geojson.py`.
 ## Startup
 
 1. Open a pool of 1 to 10 database connections.
-2. Read every node and edge and build the `Graph`: adjacency lists, with each edge usable in both
-   directions.
-3. Find the largest connected piece of the network (breadth-first search).
-4. If the database is empty or unreachable, the server still starts. `/health` answers, and
+2. Read every node and edge.
+3. Judge the curbs of each whole crossing
+   ([`crossings.py`](../backend/app/routing/crossings.py)) and record the verdict on its pieces.
+   It is not stored, so a rule change needs no migration or import.
+4. Build the `Graph`: adjacency lists, with each edge usable in both directions.
+5. Find the largest connected piece of the network (breadth-first search).
+6. If the database is empty or unreachable, the server still starts. `/health` answers, and
    `/api/route` and `/api/network` return 503 until the data is fixed and the app restarted.
 
 Because the graph is immutable, requests running on different threads share it without locks.
@@ -169,7 +177,8 @@ blocks a wheelchair along that walking path.
 ## API
 
 Interactive documentation is at `/docs` on a running server. Errors are
-`{"error": "<message>"}`.
+`{"error": "<message>"}`, except the Ask box's rate limit, which answers
+`{"type": "error", "message": "..."}`. An unexpected failure is a 500 with a general message.
 
 | Method | Path | Returns | Errors |
 |---|---|---|---|
@@ -185,32 +194,49 @@ place id. A bounding box may be at most 0.2° on a side.
 
 ## The Ask box
 
-> This section follows the design in [PLAN.md](../PLAN.md) §9–§11.
-
-`POST /api/ask` takes a sentence such as "wheelchair route from College Library to the Capitol".
+`POST /api/ask` takes `{"text": "wheelchair route from College Library to the Capitol"}`.
 
 ```mermaid
 flowchart TD
-    t[Text, up to 500 characters] --> rl{Rate limit OK?}
-    rl -- no --> e429[429]
-    rl -- yes --> llm[LLM calls one tool:<br/>from_place, to_place, profile]
-    llm -- not a route request --> err[type: error]
+    t[POST /api/ask] --> rl{Rate limit OK?}
+    rl -- no --> e429[429 with Retry-After]
+    rl -- yes --> chk{Text usable and<br/>network loaded?}
+    chk -- no --> err[type: error]
+    chk -- yes --> llm[LLM calls one tool:<br/>from_place, to_place, profile]
+    llm -- not a route request<br/>or unavailable --> err
     llm --> res[PlaceResolver for each end]
     res -- not found --> err
     res -- several matches --> cl[type: clarify<br/>with options]
-    res -- one each --> rs[RouteService] --> ok[type: route]
+    res -- one each --> rs[RouteService]
+    rs -- no route --> err
+    rs --> ok[type: route]
 ```
 
-- The model sees only the user's text and returns only names and a profile. It is told never to
-  choose between similar places: "union" stays "union".
-- [`PlaceResolver`](../backend/app/places/resolver.py) tries an exact name or alias, then a
-  substring, then similar spelling, and stops at the first that matches.
-- Answering a clarifying question calls `/api/route` with place ids, with no second LLM call.
-- Failures, including a missing API key or a 15-second timeout, come back as a message. The search
-  boxes keep working.
-- The limit is 10 requests a minute per client and 500 a day in total.
-- The LLM sits behind a small interface, so tests use a fake and never touch the network.
-- The default model is `claude-haiku-5-5`, and the key comes from `LLM_API_KEY`.
+The code is in [`backend/app/ai/`](../backend/app/ai/) and
+[`api/ask.py`](../backend/app/api/ask.py).
+
+- **What the model does.** It gets the user's text, a system prompt and one tool, and returns two
+  place names and a profile. The prompt tells it to correct spelling, but never to guess, complete
+  or choose a name: "the union" stays "union". These are instructions, not guarantees, so
+  everything it returns is checked and then looked up like typed input.
+- **Finding places.** [`PlaceResolver`](../backend/app/places/resolver.py) tries an exact name or
+  alias, then a substring, then similar spelling (similarity of at least 0.40), and stops at the
+  first that matches anything. One match is used; several become a question.
+- **Answers.** A route, a question or an error message are all HTTP 200. A body that isn't a JSON
+  object with `text` is a 400.
+- **Failures.** Blank text or more than 500 characters is rejected without calling the model. A
+  missing key, a timeout (15 s, no retries) or any API error becomes "the assistant is
+  unavailable", and the search boxes keep working.
+- **Rate limit.** A token bucket allows 10 requests a minute per client and 500 a day in total. It
+  lives in memory, so a restart resets it. The client is the connecting IP address, or the
+  `X-Forwarded-For` address when `TRUST_PROXY_HEADERS` is on.
+- **Model.** `claude-haiku-5-5` by default (`LLM_MODEL`), with the key in `LLM_API_KEY`.
+- **Testing.** The LLM sits behind a small interface
+  ([`llm.py`](../backend/app/ai/llm.py)), so tests use a fake and never call the real API.
+
+Accuracy is measured by [`eval/run_eval.py`](../eval/run_eval.py), which sends the 61 questions in
+[`ask_questions.jsonl`](../eval/ask_questions.jsonl) to a running server. Results are in the
+[README](../README.md#results).
 
 ## Frontend
 
@@ -218,6 +244,11 @@ React and TypeScript, built with Vite, with the ArcGIS Maps SDK and an OpenStree
 
 - [`App.tsx`](../frontend/src/App.tsx) owns the shared state: start, end, profile and whether the
   network is shown.
+- [`components/AskBox.tsx`](../frontend/src/components/AskBox.tsx) sends the sentence.
+  [`ClarifyOptions.tsx`](../frontend/src/components/ClarifyOptions.tsx) shows one button per
+  matching place, asking about each end in turn. Once both ends are known they go to `App`, and the
+  route loads from `/api/route` as if typed into the search boxes. Answering a question never calls
+  the LLM again.
 - [`api/client.ts`](../frontend/src/api/client.ts) is the only code that calls `fetch`.
 - [`components/MapView.tsx`](../frontend/src/components/MapView.tsx) is the only code that touches
   ArcGIS. It is loaded separately because the library is large.
@@ -229,25 +260,14 @@ serves the built files itself.
 
 ## Deployment
 
-```mermaid
-flowchart LR
-    gh[GitHub Actions<br/>CI on every push] -->|passes on main| img[Image in GHCR]
-    img --> ec2
-    user[Browser] -->|HTTPS| caddy
-    subgraph ec2[One EC2 instance, Docker Compose]
-        caddy[Caddy] --> app[app: FastAPI + built frontend] --> pg[(db: PostGIS)]
-    end
-```
-
-The deploy workflow skips itself until the server's secrets are set. One app process runs on
-purpose, because the graph lives in its memory. Setup steps are in
-[infra/README.md](../infra/README.md).
+See [Deployment in the README](../README.md#deployment). One app process runs on purpose, because
+the graph and the rate limiter live in its memory.
 
 ## Testing
 
 | Kind | Where | Needs |
 |---|---|---|
-| Unit: routing, pipeline, resolver, API errors | [`backend/tests/unit/`](../backend/tests/unit/) | nothing |
+| Unit: routing, pipeline, resolver, Ask box (fake LLM), API errors | [`backend/tests/unit/`](../backend/tests/unit/) | nothing |
 | Integration: migrations, SQL, endpoints | [`backend/tests/integration/`](../backend/tests/integration/) | Docker (a temporary PostGIS) |
 | Frontend | next to the components in [`frontend/src/`](../frontend/src/) | nothing |
 
