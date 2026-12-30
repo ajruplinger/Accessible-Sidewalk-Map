@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from psycopg_pool import ConnectionPool
 
-from app.api import network, places, routes
+from app.api import ask, network, places, routes
 from app.api.errors import register_error_handlers
 from app.api.schemas import HealthResponse
 from app.config import Settings, settings
@@ -49,6 +49,7 @@ def create_app(config: Settings = settings) -> FastAPI:
     application.include_router(routes.router)
     application.include_router(places.router)
     application.include_router(network.router)
+    application.include_router(ask.create_router(config))
 
     @application.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
