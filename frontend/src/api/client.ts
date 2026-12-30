@@ -13,10 +13,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
-      const body = (await response.json()) as Partial<ApiErrorBody>;
+      const body = (await response.json()) as Partial<ApiErrorBody> & { message?: string };
       if (body.error) message = body.error;
+      else if (body.message) message = body.message;
+      else if (response.status === 429) message = "Too many requests. Please try again later.";
     } catch {
-      // Keep the status based message when the server did not return JSON.
+      // Use a clear message when a rate-limit response has no readable JSON body.
+      if (response.status === 429) message = "Too many requests. Please try again later.";
     }
     throw new ApiError(message, response.status);
   }

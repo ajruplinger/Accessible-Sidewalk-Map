@@ -40,4 +40,22 @@ describe("API client", () => {
 
     await expect(searchPlaces("x")).rejects.toMatchObject({ message: "Outside mapped area", status: 400 });
   });
+
+  it("exposes the ask endpoint's rate-limit message", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ type: "error", message: "Please wait before asking again." }), { status: 429 })));
+
+    await expect(askForRoute("route to the Union")).rejects.toMatchObject({
+      message: "Please wait before asking again.",
+      status: 429,
+    });
+  });
+
+  it("shows a useful message when a rate-limit response has no message", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 429 })));
+
+    await expect(askForRoute("route to the Union")).rejects.toMatchObject({
+      message: "Too many requests. Please try again later.",
+      status: 429,
+    });
+  });
 });
