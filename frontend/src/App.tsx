@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useState } from "react";
 import type { Profile } from "./api/types";
+import AskBox from "./components/AskBox";
 import { addClickedPoint, type Bbox, endpointFromClick, type Endpoints } from "./components/mapData";
 import NetworkLegend from "./components/NetworkLegend";
 import PlannerPanel from "./components/PlannerPanel";
@@ -26,6 +27,12 @@ export default function App() {
     setEndpoints((current) => addClickedPoint(current, endpointFromClick(lat, lon)));
   }, []);
 
+  // React applies both changes together, so this causes one route request, not two.
+  function handleAskedTrip(nextEndpoints: Endpoints, nextProfile: Profile) {
+    setEndpoints(nextEndpoints);
+    setProfile(nextProfile);
+  }
+
   // The map can settle again without having moved, for example after re-centering on the same route.
   // Keeping the same array tells React nothing changed, which avoids reloading the same network.
   const handleViewChange = useCallback((next: Bbox) => {
@@ -40,6 +47,7 @@ export default function App() {
       </header>
       <main>
         <div className="side-panel">
+          <AskBox endpoints={endpoints} profile={profile} onTrip={handleAskedTrip} />
           <PlannerPanel
             endpoints={endpoints}
             onEndpointsChange={setEndpoints}
