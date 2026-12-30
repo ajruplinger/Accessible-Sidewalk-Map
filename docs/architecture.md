@@ -260,8 +260,34 @@ serves the built files itself.
 
 ## Deployment
 
-See [Deployment in the README](../README.md#deployment). One app process runs on purpose, because
-the graph and the rate limiter live in its memory.
+The app is set up to run on a home Ubuntu server with Docker Compose.
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) provides the public HTTPS address, so no
+router port is opened.
+
+```mermaid
+flowchart LR
+    browser[Browser] -->|HTTPS| funnel[Tailscale Funnel]
+    subgraph server[Home server]
+        ts[tailscaled<br/>ends HTTPS] -->|HTTP on 127.0.0.1| app[app: FastAPI + built frontend]
+        app --> db[(db: PostGIS)]
+    end
+    funnel -->|encrypted| ts
+```
+
+- **No direct access.** The app's port is published on `127.0.0.1` only, and the database has no
+  published port.
+- **Compression.** Funnel doesn't compress, so the app compresses its own larger responses
+  (Starlette's `GZipMiddleware`). This matters for the map's network data.
+- **Client addresses.** Production sets `TRUST_PROXY_HEADERS`, so the rate limit counts the address
+  in `X-Forwarded-For`. That is safe here because visitors can only arrive through Tailscale, which
+  discards any `X-Forwarded-For` they send and writes their real address. Programs on the server
+  itself can reach the port directly, so they are trusted.
+- **Releases.** After CI passes on `main`, GitHub Actions publishes an image tagged with the commit
+  hash. Someone then runs [`infra/update.sh`](../infra/update.sh) on the server.
+- **One app process**, because the graph and the rate limiter live in its memory.
+
+The reasons for the manual step are in the [README](../README.md#deployment), and the setup steps
+in [infra/README.md](../infra/README.md).
 
 ## Testing
 

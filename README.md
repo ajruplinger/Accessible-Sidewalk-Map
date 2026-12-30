@@ -40,7 +40,7 @@ road crossing, including any middle island.
 - [Decision records](docs/decisions/)
 
 **Stack:** Python 3.12, FastAPI, PostgreSQL 16 with PostGIS, React and TypeScript (Vite), ArcGIS
-Maps SDK for JavaScript, Anthropic API, Docker, GitHub Actions.
+Maps SDK for JavaScript, Anthropic API, Docker, GitHub Actions, Tailscale Funnel.
 
 ## Results
 
@@ -200,7 +200,19 @@ GitHub Actions runs the backend and frontend checks on every push and pull reque
 
 ## Deployment
 
-> _PLACEHOLDER: hosting details to be added. The site is not live yet._
+The app is set up to run on a home Ubuntu server:
+
+- **Docker Compose** runs two containers: the app (`app`) and PostGIS (`db`).
+- **Tailscale Funnel** gives it a public HTTPS address with no open router ports.
+- **GitHub Actions** publishes an image for each commit on `main` after CI passes.
+- **[`infra/update.sh`](infra/update.sh)**, run by hand on the server, downloads an image and starts
+  it.
+
+Deploying is not fully automatic on purpose. GitHub can't reach the home server, and a self-hosted
+runner on a public repository would risk running outside code at home. The site is also offline
+whenever the server, its internet connection or Tailscale is.
+
+The setup guide is [infra/README.md](infra/README.md).
 
 ## Limitations
 
