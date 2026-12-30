@@ -150,7 +150,7 @@ ADR 0001 template) stays and gets extended. Move `test_health.py` into `tests/un
 
 ## 5. Database schema
 
-Three Alembic migrations, each written as raw SQL with `op.execute(...)`:
+Four Alembic migrations, each written as raw SQL with `op.execute(...)`:
 
 **0001 enable extensions:** `CREATE EXTENSION IF NOT EXISTS postgis; CREATE EXTENSION IF NOT EXISTS pg_trgm;`
 
@@ -195,6 +195,13 @@ CREATE INDEX places_geom_idx ON places USING GIST (geom);
 CREATE INDEX places_name_trgm_idx ON places USING GIN (lower(name) gin_trgm_ops);
 ```
 
+**0004 crossing island**
+```sql
+ALTER TABLE nodes ADD COLUMN crossing_island BOOLEAN;  -- OSM crossing:island on the road point
+ALTER TABLE edges ADD COLUMN crossing_island BOOLEAN;  -- the same tag on the crossing way
+```
+Mappers use either place, so both are stored. NULL means not tagged, or not re-imported yet.
+
 Coordinate order warning: PostGIS, WKT and GeoJSON use **(lon, lat)**. Our Python `LatLon` and the
 API's `from=`/`to=` query strings use **(lat, lon)**. Convert only in the repositories and in
 `api/geojson.py`.
@@ -210,8 +217,8 @@ API's `from=`/`to=` query strings use **(lat, lon)**. Convert only in the reposi
 - `haversine(a: LatLon, b: LatLon) -> float` in meters, Earth radius `6_371_008.8`.
 
 ### 6.2 `graph.py`
-- `@dataclass(frozen=True) Node(id: int, pos: LatLon, kerb: str | None, tactile_paving: bool | None, barrier: str | None)`
-- `@dataclass(frozen=True) Edge(id, osm_way_id, source, target, coords: tuple[LatLon, ...], length_m, highway, footway, surface, incline, wheelchair, crossing, lit)`
+- `@dataclass(frozen=True) Node(id: int, pos: LatLon, kerb: str | None, tactile_paving: bool | None, barrier: str | None, crossing_island: bool | None)`
+- `@dataclass(frozen=True) Edge(id, osm_way_id, source, target, coords: tuple[LatLon, ...], length_m, highway, footway, surface, incline, wheelchair, crossing, lit, crossing_island)`
   plus the derived `crossing_curbs` (see §6.3), with properties `is_steps` (`highway == "steps"`) and `is_crossing`
   (`footway == "crossing"` or `crossing is not None`).
 - `@dataclass(frozen=True) Arc(edge: Edge, from_id: int, to_id: int)` with
@@ -260,6 +267,12 @@ and stores the verdict on every piece as `Edge.crossing_curbs` (a derived field,
 - Every curb counts as known and passable only if (1) no mapped curb is raised or of unknown height,
   (2) there are two passable curbs per road crossed, not counting tags on the road node itself, and
   at least two when no road is recorded, and (3) every piece touches a passable curb.
+- A traffic island has two curbs of its own. If `crossing_island` is true on any piece or node of a
+  crossing, it needs four passable curbs, so an unmapped island gives the warning without extra cost.
+  `no` or a missing tag changes nothing, and one `yes` outweighs a `no` on the other tag.
+- Exception: a crossing that ends on the island is only one half, and one of its two curbs is the
+  island's, so rule (2) applies unchanged. An end is on the island if a `footway=traffic_island` way
+  touches it, or if its paths total at most 30 m and lead to another crossing.
 - `assess` judges a crossing edge without a verdict by its own two ends. `/api/network` therefore
   uses the graph's copy of each crossing edge.
 
@@ -348,10 +361,10 @@ way sharing a node with a sidewalk; forced split at a kerb node; duplicate conse
 degenerate way.
 
 **`import_network.py`:** a pure `build_rows(overpass_json)` (tested) builds node rows (vertices
-only) and edge rows (WKT `LINESTRING(lon lat, ...)`, tags, `lit` yes/no → bool). Then one
-transaction: `TRUNCATE edges, nodes RESTART IDENTITY CASCADE`, insert nodes, insert edges with
+only) and edge rows (WKT `LINESTRING(lon lat, ...)`, tags, `lit` yes/no → bool). Both kinds of row
+store `crossing:island` yes/no → bool. Then one transaction: `TRUNCATE edges, nodes RESTART IDENTITY CASCADE`, insert nodes, insert edges with
 `ST_GeomFromText(wkt, 4326)` and `ST_Length(geom::geography)`. Print node count, edge count and km.
-If the tables don't exist, exit with a message telling the user to run `alembic upgrade head`.
+If the tables or columns don't exist, exit with a message telling the user to run `alembic upgrade head`.
 
 **`import_places.py`:** a pure `build_place_rows` (tested); truncate and insert places; apply
 `aliases.json` (`[{"name": ..., "aliases": [...]}]`), printing a warning for every alias entry that
