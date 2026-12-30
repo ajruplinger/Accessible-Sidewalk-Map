@@ -51,17 +51,22 @@ def curved_edge(postgis_database: str) -> Iterator[int]:
     with psycopg.connect(postgis_database, autocommit=True) as connection:
         try:
             connection.execute(
-                """INSERT INTO nodes (id, geom, kerb, tactile_paving, barrier) VALUES
-                   (9000, ST_GeomFromText('POINT(-89.38 43.08)', 4326), 'flush', true, 'gate'),
-                   (9001, ST_GeomFromText('POINT(-89.379 43.081)', 4326), NULL, false, NULL)"""
+                """INSERT INTO nodes (id, geom, kerb, tactile_paving, barrier,
+                                      crossing_island) VALUES
+                   (9000, ST_GeomFromText('POINT(-89.38 43.08)', 4326), 'flush', true, 'gate',
+                    true),
+                   (9001, ST_GeomFromText('POINT(-89.379 43.081)', 4326), NULL, false, NULL,
+                    NULL)"""
             )
             connection.execute(
                 """INSERT INTO edges (id, osm_way_id, source, target, geom, length_m, highway,
-                                      footway, surface, incline, wheelchair, crossing, lit)
+                                      footway, surface, incline, wheelchair, crossing, lit,
+                                      crossing_island)
                    VALUES (9000, 77, 9000, 9001,
                            ST_GeomFromText(
                                'LINESTRING(-89.38 43.08, -89.3795 43.08, -89.379 43.081)', 4326),
-                           150.5, 'footway', 'crossing', 'asphalt', '6%', 'yes', 'zebra', true)"""
+                           150.5, 'footway', 'crossing', 'asphalt', '6%', 'yes', 'zebra', true,
+                           false)"""
             )
             yield EXTRA_ID
         finally:
@@ -153,6 +158,7 @@ def test_every_column_is_mapped(network: NetworkRepository, curved_edge: int) ->
         "gate",
     )
     assert nodes[9001].tactile_paving is False
+    assert (nodes[9000].crossing_island, nodes[9001].crossing_island) == (True, None)
 
     edge = next(edge for edge in network.find_all_edges() if edge.id == curved_edge)
     assert edge.coords == (
@@ -163,6 +169,7 @@ def test_every_column_is_mapped(network: NetworkRepository, curved_edge: int) ->
     assert (edge.osm_way_id, edge.source, edge.target, edge.length_m) == (77, 9000, 9001, 150.5)
     assert (edge.highway, edge.footway, edge.surface) == ("footway", "crossing", "asphalt")
     assert (edge.incline, edge.wheelchair, edge.crossing, edge.lit) == ("6%", "yes", "zebra", True)
+    assert edge.crossing_island is False
 
 
 @pytest.mark.integration

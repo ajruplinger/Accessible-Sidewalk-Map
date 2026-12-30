@@ -17,6 +17,8 @@ class Node:
     kerb: str | None = None
     tactile_paving: bool | None = None
     barrier: str | None = None
+    # OSM's crossing:island: whether the crossing over this road point has a traffic island.
+    crossing_island: bool | None = None
 
 
 class CrossingCurbs(Enum):
@@ -44,6 +46,8 @@ class Edge:
     wheelchair: str | None = None
     crossing: str | None = None
     lit: bool | None = None
+    # The same tag on the crossing itself. Mappers use either place, so check both.
+    crossing_island: bool | None = None
     # Not from the database: `crossings.mark_crossings` works it out when the graph is loaded.
     crossing_curbs: CrossingCurbs | None = None
 

@@ -17,14 +17,15 @@ _WKT_PREFIX = "LINESTRING("
 _WKT_SUFFIX = ")"
 
 _SELECT_NODES = """
-    SELECT id, ST_Y(geom) AS lat, ST_X(geom) AS lon, kerb, tactile_paving, barrier
+    SELECT id, ST_Y(geom) AS lat, ST_X(geom) AS lon, kerb, tactile_paving, barrier,
+           crossing_island
     FROM nodes
     ORDER BY id
 """
 
 _SELECT_EDGES = """
     SELECT id, osm_way_id, source, target, ST_AsText(geom) AS wkt, length_m,
-           highway, footway, surface, incline, wheelchair, crossing, lit
+           highway, footway, surface, incline, wheelchair, crossing, lit, crossing_island
     FROM edges
     ORDER BY id
 """
@@ -43,7 +44,7 @@ _SELECT_NEAREST_NODES = """
 # Ordering by id makes the result repeatable when the limit cuts it short.
 _SELECT_EDGES_IN_BBOX = """
     SELECT id, osm_way_id, source, target, ST_AsText(geom) AS wkt, length_m,
-           highway, footway, surface, incline, wheelchair, crossing, lit
+           highway, footway, surface, incline, wheelchair, crossing, lit, crossing_island
     FROM edges
     WHERE geom && ST_MakeEnvelope(%(min_lon)s, %(min_lat)s, %(max_lon)s, %(max_lat)s, 4326)
     ORDER BY id
@@ -126,6 +127,7 @@ def _to_node(row: Mapping[str, Any]) -> Node:
         kerb=row["kerb"],
         tactile_paving=row["tactile_paving"],
         barrier=row["barrier"],
+        crossing_island=row["crossing_island"],
     )
 
 
@@ -145,4 +147,5 @@ def _to_edge(row: Mapping[str, Any]) -> Edge:
         wheelchair=row["wheelchair"],
         crossing=row["crossing"],
         lit=row["lit"],
+        crossing_island=row["crossing_island"],
     )
