@@ -20,6 +20,10 @@ body { margin: 0; min-width: 320px; }
 h1, h2, h3, p, ul, dl, dd { margin: 0; }
 ul { padding: 0; list-style: none; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* Browsers scroll to a focused control but ignore its outline, so the outline could be cut off. Firefox
+   also does not scroll at all if part of the control is showing. This keeps an edge strip as tall as a
+   control (2.75rem) and its outline clear. The page scrolls on phones, the side panel on wider screens. */
+:root, .side-panel { scroll-padding-block: 3.25rem; }
 
 /* Phones: one column, with the form first and the map below it. */
 .app-shell { min-height: 100vh; display: flex; flex-direction: column; }
