@@ -7,6 +7,7 @@ import pytest
 from fixtures.small_network import EDGES, NODES
 
 from app.routing.astar import RouteResult, route
+from app.routing.crossings import mark_crossings
 from app.routing.edge_cost import Profile, cost
 from app.routing.geo import LatLon, haversine
 from app.routing.graph import Edge, Graph, Node
@@ -224,6 +225,7 @@ def cheapest_costs(
 def test_route_is_always_the_cheapest(seed: int, profile: Profile) -> None:
     """A* agrees with an independent algorithm about the best cost and about reachability."""
     nodes, edges = random_network(random.Random(seed))
+    edges = mark_crossings(nodes, edges)
     graph = Graph.build(nodes, edges)
     expected = cheapest_costs(nodes, edges, 0, profile)
     for node in nodes:
