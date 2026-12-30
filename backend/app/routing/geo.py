@@ -1,7 +1,10 @@
-"""Validated latitude and longitude coordinates used by routing and repositories."""
+"""Validated latitude and longitude coordinates, and the straight-line distance between them."""
 
 import math
 from dataclasses import dataclass
+
+# Mean Earth radius. Treating the Earth as a sphere is within about 0.5% of the true distance.
+EARTH_RADIUS_M = 6_371_008.8
 
 
 @dataclass(frozen=True)
@@ -20,9 +23,24 @@ class LatLon:
 
     @classmethod
     def parse(cls, text: str) -> "LatLon":
-        """Parse a comma-separated `lat,lon` string."""
+        """Parse a comma-separated `lat,lon` string, raising a readable ValueError if it's bad."""
         try:
             lat_text, lon_text = text.split(",")
-            return cls(float(lat_text.strip()), float(lon_text.strip()))
-        except (ValueError, TypeError) as exc:
+            lat, lon = float(lat_text), float(lon_text)
+        except ValueError as exc:
             raise ValueError("coordinate must be written as 'lat,lon'") from exc
+        # Built outside the try block so an out-of-range value keeps its own, more specific message.
+        return cls(lat, lon)
+
+
+def haversine(a: LatLon, b: LatLon) -> float:
+    """Return the great-circle distance in meters: the shortest path over a round Earth."""
+    lat_a, lat_b = math.radians(a.lat), math.radians(b.lat)
+    half_delta_lat = (lat_b - lat_a) / 2
+    half_delta_lon = math.radians(b.lon - a.lon) / 2
+    h = (
+        math.sin(half_delta_lat) ** 2
+        + math.cos(lat_a) * math.cos(lat_b) * math.sin(half_delta_lon) ** 2
+    )
+    # Rounding can push h just above 1 for opposite points on the globe, which asin rejects.
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, h)))

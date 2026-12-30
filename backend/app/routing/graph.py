@@ -1,5 +1,7 @@
-"""Immutable value types shared by routing algorithms and graph loading."""
+"""The walking network: immutable value types and the in-memory Graph the router searches."""
 
+from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from app.routing.geo import LatLon
@@ -34,6 +36,16 @@ class Edge:
     crossing: str | None = None
     lit: bool | None = None
 
+    @property
+    def is_steps(self) -> bool:
+        """Whether this edge is a staircase."""
+        return self.highway == "steps"
+
+    @property
+    def is_crossing(self) -> bool:
+        """Whether this edge crosses a road, under either of the two OSM tagging styles."""
+        return self.footway == "crossing" or self.crossing is not None
+
 
 @dataclass(frozen=True)
 class Arc:
@@ -48,3 +60,99 @@ class Arc:
         if self.from_id == self.edge.source and self.to_id == self.edge.target:
             return self.edge.coords
         return tuple(reversed(self.edge.coords))
+
+
+class Graph:
+    """A read-only walking network, stored as adjacency lists.
+
+    Build it once with `Graph.build`. Nothing changes it afterwards, so many requests can search
+    the same instance at the same time without locking.
+    """
+
+    def __init__(
+        self,
+        nodes: dict[int, Node],
+        adjacency: dict[int, tuple[Arc, ...]],
+        main_component: frozenset[int],
+        edge_count: int,
+    ) -> None:
+        """Store already-prepared data. Callers should use `Graph.build` instead."""
+        self._nodes = nodes
+        self._adjacency = adjacency
+        self._main_component = main_component
+        self._edge_count = edge_count
+
+    @classmethod
+    def build(cls, nodes: Iterable[Node], edges: Iterable[Edge]) -> "Graph":
+        """Index nodes and edges for routing.
+
+        Each edge becomes two arcs because pedestrians can walk both ways. Self-loops never help
+        reach anywhere, and an edge with a missing endpoint leads nowhere, so both are skipped.
+        """
+        nodes_by_id = {node.id: node for node in nodes}
+        arcs: dict[int, list[Arc]] = {node_id: [] for node_id in nodes_by_id}
+        edge_count = 0
+        for edge in edges:
+            if edge.source == edge.target:
+                continue
+            if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+                continue
+            arcs[edge.source].append(Arc(edge, edge.source, edge.target))
+            arcs[edge.target].append(Arc(edge, edge.target, edge.source))
+            edge_count += 1
+
+        adjacency = {node_id: tuple(node_arcs) for node_id, node_arcs in arcs.items()}
+        return cls(nodes_by_id, adjacency, _largest_component(adjacency), edge_count)
+
+    def __contains__(self, node_id: object) -> bool:
+        """Support `node_id in graph`."""
+        return node_id in self._nodes
+
+    @property
+    def node_count(self) -> int:
+        """How many nodes the graph holds."""
+        return len(self._nodes)
+
+    @property
+    def edge_count(self) -> int:
+        """How many usable edges the graph holds, counting each one once, not per direction."""
+        return self._edge_count
+
+    def node(self, node_id: int) -> Node:
+        """Return a node, raising KeyError if the id is unknown."""
+        return self._nodes[node_id]
+
+    def arcs_from(self, node_id: int) -> tuple[Arc, ...]:
+        """Return the arcs leaving a node: empty if it is isolated or unknown."""
+        return self._adjacency.get(node_id, ())
+
+    def in_main_component(self, node_id: int) -> bool:
+        """Whether a node belongs to the largest connected piece of the network.
+
+        OSM data contains small disconnected fragments. Snapping a click onto one of those would
+        make every route fail, so callers prefer nodes for which this is True.
+        """
+        return node_id in self._main_component
+
+
+def _largest_component(adjacency: dict[int, tuple[Arc, ...]]) -> frozenset[int]:
+    """Find the largest connected component by running BFS from each unvisited node.
+
+    If two components tie for largest, the one discovered first wins.
+    """
+    visited: set[int] = set()
+    largest: set[int] = set()
+    for start in adjacency:
+        if start in visited:
+            continue
+        component = {start}
+        queue = deque([start])
+        while queue:
+            for arc in adjacency[queue.popleft()]:
+                if arc.to_id not in component:
+                    component.add(arc.to_id)
+                    queue.append(arc.to_id)
+        visited |= component
+        if len(component) > len(largest):
+            largest = component
+    return frozenset(largest)
