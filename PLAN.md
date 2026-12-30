@@ -391,7 +391,8 @@ Grainger Hall → Grainger. Names must be checked against real OSM data after th
 
 ### 8.2 Places (`app/places/`)
 - Repository: `find_by_id`, `find_exact(text)` (name or any alias, case-insensitive),
-  `search(text, limit)` (`ILIKE`, escaping `%`, `_` and `\`, shorter names first),
+  `search(text, limit)` (`ILIKE`, escaping `%`, `_` and `\`; whole name or alias matches first, then
+  shorter names),
   `fuzzy(text, limit)` (`similarity()` ≥ 0.40 over name and aliases, best first).
 - `PlaceResolver.resolve(text) -> Found(place) | Ambiguous(options≤5) | NotFound(text)`.
   Normalize first: lowercase, trim, collapse spaces, strip trailing punctuation, drop a leading
