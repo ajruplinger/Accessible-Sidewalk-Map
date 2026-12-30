@@ -18,6 +18,9 @@ MAX_TOKENS = 2048
 
 TOOL_NAME = "find_accessible_route"
 
+# The place-name rules appear here, in the tool description and in the parameter descriptions. The
+# model reads all three, so they must agree. Don't take examples from eval/ask_questions.jsonl:
+# giving the model the answers would make the eval score meaningless.
 SYSTEM_PROMPT = """\
 You read requests typed into a walking-route planner for the UW-Madison campus and downtown \
 Madison. You only extract what the user asked for. Other code looks up the places and plans the \
@@ -29,11 +32,17 @@ When to call find_accessible_route:
 - Call it even if you don't recognize a place. Other code decides whether the place exists.
 
 Place names:
-- Copy each name as the user wrote it. Fix obvious spelling mistakes and drop a leading "the".
+- Correct the spelling of misspelled words, including proper names. Pass "Vilas Hall" for \
+"Vylas Hal". Otherwise keep the user's name for the place, and drop a leading "the".
+- Correcting spelling changes letters within the words the user typed. It never adds words, \
+expands a short name or swaps in a different name. Pass "laboratory" for "the labratory", not the \
+name of a particular laboratory. If you can't tell which word was meant, leave it as it is.
 - Never choose between similarly named places and never make a name more specific. If the user \
 writes "the union", pass "union", not "Memorial Union" or "Union South". The app will ask which \
 one they meant.
-- Keep nicknames and abbreviations as they are. Do not replace them with official names.
+- Keep nicknames and abbreviations as they are. They are not spelling mistakes. Pass "Ag Hall", \
+not "Agricultural Hall".
+- Never replace an ambiguous or unfamiliar name with a specific official one.
 
 Profile:
 - Use "wheelchair" if the user mentions a wheelchair, accessibility, a stroller, a walker, a \
@@ -48,8 +57,8 @@ ROUTE_TOOL: ToolParam = {
     "description": (
         "Plan a walking route between two named places on the UW-Madison campus or in downtown "
         "Madison. Use it only when the user asks for a route or directions and gives both ends. "
-        "Place names are searched for later, so pass the user's own wording, not a guess at the "
-        "official name."
+        "Place names are searched for later, so correct misspelled words but otherwise keep the "
+        "user's name for each place. Do not complete it or guess an official name."
     ),
     "strict": True,
     "input_schema": {
@@ -57,11 +66,17 @@ ROUTE_TOOL: ToolParam = {
         "properties": {
             "from_place": {
                 "type": "string",
-                "description": "Where the route starts, in the user's words, such as 'union'.",
+                "description": (
+                    "Where the route starts: the user's name for the place with its spelling "
+                    "corrected, such as 'union'."
+                ),
             },
             "to_place": {
                 "type": "string",
-                "description": "Where the route ends, in the user's words, such as 'Bascom Hall'.",
+                "description": (
+                    "Where the route ends: the user's name for the place with its spelling "
+                    "corrected, such as 'Vilas Hall'."
+                ),
             },
             "profile": {
                 "type": "string",
