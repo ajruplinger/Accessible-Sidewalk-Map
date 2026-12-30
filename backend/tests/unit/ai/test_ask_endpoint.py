@@ -59,7 +59,7 @@ def test_eleventh_request_gets_429_in_the_ask_shape() -> None:
 
 
 def test_visitors_behind_the_proxy_are_limited_separately() -> None:
-    """In production every connection comes from Caddy, so the header tells visitors apart."""
+    """In production every connection comes from Tailscale, so the header tells visitors apart."""
     client = client_without_database(Settings(trust_proxy_headers=True))
     for _ in range(11):
         first = client.post("/api/ask", json={"text": "hi"}, headers={"X-Forwarded-For": "1.1.1.1"})
