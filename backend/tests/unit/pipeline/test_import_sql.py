@@ -72,7 +72,7 @@ def test_places_import_stores_aliases_and_warns_about_unmatched_ones(
     import_places.main([])
 
     output = capsys.readouterr().out
-    assert 'WARNING: aliases.json entry "Kohl Center" matches no building' in output
+    assert 'WARNING: aliases.json entry "Kohl Center" matches no place' in output
     assert "Imported 2 places" in output
     places = rolled_back.execute(
         "SELECT id, osm_id, name, aliases, ST_X(geom), ST_Y(geom) FROM places ORDER BY id"
