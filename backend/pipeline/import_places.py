@@ -1,4 +1,4 @@
-"""Import searchable named buildings: `python -m pipeline.import_places [--refresh]`.
+"""Import searchable named buildings and stadiums: `python -m pipeline.import_places [--refresh]`.
 
 Nicknames such as "College Library" are not in OpenStreetMap, so they come from `aliases.json`.
 """
@@ -44,7 +44,7 @@ class PlaceRow:
 
 
 def build_place_rows(overpass_json: OverpassJson) -> list[PlaceRow]:
-    """Convert named buildings into rows, using the center point Overpass computed for each."""
+    """Convert named buildings and stadiums into rows, using the center Overpass computed."""
     return [
         PlaceRow(
             osm_id=element["id"],
@@ -59,18 +59,18 @@ def build_place_rows(overpass_json: OverpassJson) -> list[PlaceRow]:
 def apply_aliases(
     rows: list[PlaceRow], entries: list[AliasEntry]
 ) -> tuple[list[PlaceRow], list[str]]:
-    """Return rows with aliases added, plus every alias entry name that matches no building."""
+    """Return rows with aliases added, plus every alias entry name that matches no place."""
     aliases_by_name = {entry["name"]: tuple(entry["aliases"]) for entry in entries}
-    building_names = {row.name for row in rows}
+    place_names = {row.name for row in rows}
     with_aliases = [replace(row, aliases=aliases_by_name.get(row.name, ())) for row in rows]
-    unmatched = [name for name in aliases_by_name if name not in building_names]
+    unmatched = [name for name in aliases_by_name if name not in place_names]
     return with_aliases, unmatched
 
 
 def replace_places(connection: psycopg.Connection, rows: list[PlaceRow]) -> int:
     """Replace all places with `rows` and return the new count. The caller owns the transaction."""
     if not rows:
-        raise PipelineError("The download contains no named buildings; keeping the existing data.")
+        raise PipelineError("The download contains no named places; keeping the existing data.")
 
     with connection.cursor() as cursor:
         cursor.execute("TRUNCATE places RESTART IDENTITY")
@@ -87,16 +87,16 @@ def replace_places(connection: psycopg.Connection, rows: list[PlaceRow]) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     """Download or read the cache, import places and report aliases that need fixing."""
-    refresh = parse_refresh("Import named buildings from OpenStreetMap.", argv)
+    refresh = parse_refresh("Import named buildings and stadiums from OpenStreetMap.", argv)
     entries: list[AliasEntry] = json.loads(ALIASES_PATH.read_text(encoding="utf-8"))
     try:
-        buildings = build_place_rows(load_overpass(QUERY_PATH, CACHE_PATH, refresh))
-        rows, unmatched = apply_aliases(buildings, entries)
+        places = build_place_rows(load_overpass(QUERY_PATH, CACHE_PATH, refresh))
+        rows, unmatched = apply_aliases(places, entries)
         count = run_in_database(lambda connection: replace_places(connection, rows))
     except PipelineError as error:
         sys.exit(str(error))  # prints to stderr and exits with status 1
     for name in unmatched:
-        print(f'WARNING: aliases.json entry "{name}" matches no building')
+        print(f'WARNING: aliases.json entry "{name}" matches no place')
     print(f"Imported {count} places")
 
 

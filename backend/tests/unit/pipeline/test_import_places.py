@@ -33,6 +33,34 @@ def test_ways_and_relations_become_places() -> None:
     ]
 
 
+def test_stadium_without_a_building_tag_becomes_a_place_with_its_alias() -> None:
+    camp_randall: OverpassJson = {
+        "type": "way",
+        "id": 1542809955,
+        "center": {"lat": 43.0700456, "lon": -89.4126118},
+        "tags": {"leisure": "stadium", "name": "Camp Randall Stadium"},
+    }
+    entries = json.loads(import_places.ALIASES_PATH.read_text(encoding="utf-8"))
+    rows, unmatched = apply_aliases(build_place_rows({"elements": [camp_randall]}), entries)
+    assert rows == [
+        PlaceRow(
+            1542809955,
+            "Camp Randall Stadium",
+            lon=-89.4126118,
+            lat=43.0700456,
+            aliases=("Camp Randall",),
+        )
+    ]
+    assert "Camp Randall Stadium" not in unmatched
+
+
+@pytest.mark.parametrize("element", ["way", "relation"])
+@pytest.mark.parametrize("tag", ['["building"]', '["leisure"="stadium"]'])
+def test_query_selects_named_buildings_and_stadiums(element: str, tag: str) -> None:
+    query = import_places.QUERY_PATH.read_text(encoding="utf-8")
+    assert f'{element}{tag}["name"](43.060,-89.430,43.085,-89.375);' in query
+
+
 def test_aliases_are_applied_and_unmatched_entries_reported() -> None:
     rows, unmatched = apply_aliases(
         build_place_rows(SAMPLE),

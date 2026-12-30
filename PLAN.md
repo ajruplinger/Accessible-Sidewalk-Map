@@ -315,8 +315,9 @@ Run as modules from `backend/`: `python -m pipeline.import_network [--refresh]`,
 (._;>;);
 out body;
 ```
-**`places_query.overpassql`:** `way` and `relation` with `building` and `name` in the same box,
-`out center tags;`.
+**`places_query.overpassql`:** `way` and `relation` with `name` and either `building` or
+`leisure=stadium` in the same box, `out center tags;`. Open-air stadiums (Camp Randall) have no
+`building` tag. An object matching both rules is returned once.
 
 **`common.py`:** POSTs to `https://overpass-api.de/api/interpreter` with a `User-Agent` header and
 caches raw JSON in `data/` (gitignored). It re-downloads only with `--refresh`. DB URL comes from
@@ -342,9 +343,9 @@ If the tables don't exist, exit with a message telling the user to run `alembic 
 
 **`import_places.py`:** a pure `build_place_rows` (tested); truncate and insert places; apply
 `aliases.json` (`[{"name": ..., "aliases": [...]}]`), printing a warning for every alias entry that
-matches no building. Starting aliases: Helen C. White Hall → College Library; Memorial Union →
+matches no place. Starting aliases: Helen C. White Hall → College Library; Memorial Union →
 union, Mem U; Union South → union; Wisconsin State Capitol → capitol, state capitol; Bascom Hall →
-Bascom; Memorial Library → Memlib; Computer Sciences and Statistics → CS building; Camp Randall
+Bascom; Memorial Library → Memlib; Computer Sciences Building → CS building; Camp Randall
 Stadium → Camp Randall; Kohl Center → Kohl; Chazen Museum of Art → Chazen; Van Hise Hall → Van Hise;
 Grainger Hall → Grainger. Names must be checked against real OSM data after the first import.
 
