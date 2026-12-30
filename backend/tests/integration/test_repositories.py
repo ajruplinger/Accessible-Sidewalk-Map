@@ -266,6 +266,21 @@ def test_fuzzy_forgives_typos_in_names_and_aliases(places: PlaceRepository) -> N
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("text", "expected_ids"),
+    [
+        ("bascum", [4]),  # exactly 0.40: shares 4 of 10 trigrams with the alias "Bascom"
+        ("babcock hall", []),  # 0.39 against "Bascom Hall": a different building
+    ],
+)
+def test_fuzzy_threshold_boundary(
+    places: PlaceRepository, text: str, expected_ids: list[int]
+) -> None:
+    """A score of 0.40 is just enough to match; one between 0.35 and 0.40 is not."""
+    assert [place.id for place in places.fuzzy(text, 10)] == expected_ids
+
+
+@pytest.mark.integration
 def test_fuzzy_puts_the_best_match_first_and_applies_the_limit(places: PlaceRepository) -> None:
     """The closest spelling wins even though the other name is shorter."""
     assert [place.id for place in places.fuzzy("memorial unoin", 1)] == [2]
