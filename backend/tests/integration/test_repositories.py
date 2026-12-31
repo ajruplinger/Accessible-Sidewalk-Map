@@ -91,6 +91,34 @@ def extra_places(postgis_database: str) -> Iterator[None]:
             connection.execute("DELETE FROM places WHERE id >= %s", (EXTRA_ID,))
 
 
+@pytest.fixture
+def crowded_places(postgis_database: str) -> Iterator[None]:
+    """Add places with exact matches, plus enough shorter names to push them past a limit of 10."""
+    rows: list[tuple[str, list[str]]] = [
+        ("Wisconsin State Capitol", ["capitol", "state capitol"]),
+        ("Library Mall", []),
+        ("Building With a Percent Alias", ["100%"]),
+        ("100% Juice", []),
+        ("100 Juice", []),
+    ]
+    for number in range(11):
+        rows.append((f"Capitol {number:02}", []))
+        rows.append((f"Union {number:02}", []))
+        # An exact name can only lose to a shorter name that matches through a longer alias.
+        rows.append((f"Cafe {number:02}", [f"Library Mall Cafe {number:02}"]))
+    with psycopg.connect(postgis_database, autocommit=True) as connection:
+        try:
+            for offset, (name, aliases) in enumerate(rows):
+                connection.execute(
+                    """INSERT INTO places (id, name, aliases, geom)
+                       VALUES (%s, %s, %s, ST_SetSRID(ST_MakePoint(-89.38, 43.08), 4326))""",
+                    (EXTRA_ID + offset, name, aliases),
+                )
+            yield
+        finally:
+            connection.execute("DELETE FROM places WHERE id >= %s", (EXTRA_ID,))
+
+
 # --- WKT parsing (no database) ---
 
 
@@ -265,6 +293,33 @@ def test_search_treats_wildcards_as_plain_text(
 
 
 @pytest.mark.integration
+@pytest.mark.usefixtures("crowded_places")
+@pytest.mark.parametrize(
+    ("text", "exact_names", "other_prefix"),
+    [
+        ("capitol", ["Wisconsin State Capitol"], "Capitol "),  # a whole alias
+        ("CaPiToL", ["Wisconsin State Capitol"], "Capitol "),
+        ("library mall", ["Library Mall"], "Cafe "),  # a whole name
+        ("union", ["Union South", "Memorial Union"], "Union "),  # an alias two places share
+    ],
+)
+def test_search_puts_exact_matches_first(
+    places: PlaceRepository, text: str, exact_names: list[str], other_prefix: str
+) -> None:
+    """Exact matches lead even past the limit; the rest stay ordered by length, then name."""
+    others = [f"{other_prefix}{number:02}" for number in range(10 - len(exact_names))]
+    assert [place.name for place in places.search(text, 10)] == exact_names + others
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("crowded_places")
+def test_search_exact_match_with_a_wildcard_character(places: PlaceRepository) -> None:
+    """The alias "100%" is an exact match, and its % still doesn't match "100 Juice"."""
+    names = [place.name for place in places.search("100%", 10)]
+    assert names == ["Building With a Percent Alias", "100% Juice"]
+
+
+@pytest.mark.integration
 def test_fuzzy_forgives_typos_in_names_and_aliases(places: PlaceRepository) -> None:
     """Misspellings still find the place, and unrelated text finds nothing."""
     assert [place.id for place in places.fuzzy("bascum hall", 10)] == [4]
@@ -327,6 +382,18 @@ def test_resolver_asks_which_union(resolver: PlaceResolver) -> None:
     resolution = resolver.resolve("the Union")
     assert isinstance(resolution, Ambiguous)
     assert {place.name for place in resolution.options} == {"Memorial Union", "Union South"}
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("crowded_places")
+def test_resolver_offers_only_exact_matches_when_there_are_any(resolver: PlaceResolver) -> None:
+    """Names that merely contain the text never become options next to exact matches."""
+    capitol = resolver.resolve("the Capitol")
+    assert isinstance(capitol, Found)
+    assert capitol.place.name == "Wisconsin State Capitol"
+    union = resolver.resolve("the Union")
+    assert isinstance(union, Ambiguous)
+    assert [place.name for place in union.options] == ["Union South", "Memorial Union"]
 
 
 @pytest.mark.integration

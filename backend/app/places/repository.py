@@ -29,6 +29,8 @@ _SELECT_EXACT = """
     ORDER BY length(name), name, id
 """
 
+# The first ORDER BY term is true for the rows _SELECT_EXACT would find. false sorts before true, so
+# DESC puts those first, and LIMIT can't cut them off in favor of shorter names.
 _SELECT_SUBSTRING = r"""
     SELECT id, name, ST_Y(geom) AS lat, ST_X(geom) AS lon
     FROM places
@@ -36,7 +38,11 @@ _SELECT_SUBSTRING = r"""
        OR EXISTS (
            SELECT 1 FROM unnest(aliases) AS alias WHERE alias ILIKE %(pattern)s ESCAPE '\'
        )
-    ORDER BY length(name), name, id
+    ORDER BY (
+           lower(name) = lower(%(text)s)
+           OR EXISTS (SELECT 1 FROM unnest(aliases) AS alias WHERE lower(alias) = lower(%(text)s))
+       ) DESC,
+       length(name), name, id
     LIMIT %(limit)s
 """
 
@@ -88,9 +94,14 @@ class PlaceRepository:
         return self._fetch_places(_SELECT_EXACT, {"text": text})
 
     def search(self, text: str, limit: int) -> list[Place]:
-        """Return places with `text` anywhere in the name or an alias, shorter names first."""
+        """Return places with `text` anywhere in the name or an alias.
+
+        Places whose whole name or a whole alias equals `text` come first, then shorter names.
+        """
         pattern = f"%{escape_like(text)}%"
-        return self._fetch_places(_SELECT_SUBSTRING, {"pattern": pattern, "limit": limit})
+        return self._fetch_places(
+            _SELECT_SUBSTRING, {"text": text, "pattern": pattern, "limit": limit}
+        )
 
     def fuzzy(self, text: str, limit: int) -> list[Place]:
         """Return places spelled similarly to `text`, best match first, to forgive typos."""
