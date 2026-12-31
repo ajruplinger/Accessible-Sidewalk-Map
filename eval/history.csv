@@ -1,0 +1,4 @@
+date,note,correct,total,accuracy,direct,nickname,typo,profile,ambiguous,nonsense
+2026-12-30 13:41,"baseline, claude-haiku-5-5",53,61,86.9%,11 of 11,10 of 10,2 of 10,11 of 11,9 of 9,10 of 10
+2026-12-30 14:34,fuzzy threshold 0.40,55,61,90.2%,11 of 11,10 of 10,4 of 10,11 of 11,9 of 9,10 of 10
+2026-12-30 15:33,consistent spelling instructions,60,61,98.4%,11 of 11,10 of 10,9 of 10,11 of 11,9 of 9,10 of 10
